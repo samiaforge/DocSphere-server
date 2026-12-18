@@ -1,0 +1,584 @@
+import {
+  DOCTOR_DEPARTMENTS,
+  type DoctorDepartment,
+  type DoctorProfileCreateInput,
+} from "./doctor.interface.ts";
+
+export type ValidationResult<T> =
+  | { ok: true; data: T }
+  | { ok: false; errors: string[] };
+
+export const PROTECTED_DOCTOR_FIELDS = [
+  "userId",
+  "applicationStatus",
+  "accountStatus",
+  "isVerifiedBadge",
+  "adminReview",
+  "licenseDocumentRef",
+  "profileCompleted",
+] as const;
+
+const CREATE_ALLOWED_FIELDS = [
+  "department",
+  "specialtyTitle",
+  "qualifications",
+  "yearsOfExperience",
+  "professionalDescription",
+  "consultationFeeBDT",
+  "medicalLicenseNumber",
+  "profileImagePath",
+  "city",
+  "clinicAffiliation",
+] as const;
+
+const UPDATE_ALLOWED_FIELDS = CREATE_ALLOWED_FIELDS;
+
+const DOCTOR_LIST_SORT_OPTIONS = [
+  "newest",
+  "oldest",
+  "fee_asc",
+  "fee_desc",
+  "experience_desc",
+] as const;
+
+export type DoctorListSort = (typeof DOCTOR_LIST_SORT_OPTIONS)[number];
+
+export interface DoctorProfileCreatePayload {
+  department: DoctorDepartment;
+  specialtyTitle: string;
+  qualifications: string[];
+  yearsOfExperience: number;
+  professionalDescription: string;
+  consultationFeeBDT: number;
+  medicalLicenseNumber: string;
+  profileImagePath?: string;
+  city: string;
+  clinicAffiliation?: string;
+}
+
+export type DoctorProfileUpdatePayload = Partial<DoctorProfileCreatePayload>;
+
+export interface DoctorListQuery {
+  page: number;
+  limit: number;
+  department?: DoctorDepartment;
+  specialty?: string;
+  city?: string;
+  sort: DoctorListSort;
+}
+
+type UnknownRecord = Record<string, unknown>;
+
+const isRecord = (value: unknown): value is UnknownRecord =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const asTrimmedString = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const normalizeLicenseNumber = (value: string): string =>
+  value.trim().toUpperCase().replace(/\s+/g, " ");
+
+const hasProtectedFields = (payload: UnknownRecord, errors: string[]) => {
+  for (const field of PROTECTED_DOCTOR_FIELDS) {
+    if (Object.prototype.hasOwnProperty.call(payload, field)) {
+      errors.push(`Field '${field}' is not allowed.`);
+    }
+  }
+};
+
+const hasOnlyAllowedFields = (
+  payload: UnknownRecord,
+  allowed: readonly string[],
+  errors: string[],
+) => {
+  const allowedSet = new Set<string>(allowed);
+  for (const key of Object.keys(payload)) {
+    if (!allowedSet.has(key)) {
+      errors.push(`Field '${key}' is not allowed.`);
+    }
+  }
+};
+
+const isSafePublicImagePath = (value: string): boolean => {
+  // Root-relative public asset path only (e.g. /doctors/jane-doe.jpg).
+  if (!value.startsWith("/") || value.startsWith("//")) return false;
+  if (value.includes("\\") || value.includes("://") || value.includes("\0")) {
+    return false;
+  }
+  if (value.includes("..")) return false;
+  if (!/^\/[A-Za-z0-9/_\-.]+$/.test(value)) return false;
+  return /\.(png|jpg|jpeg|webp|avif|gif|svg)$/i.test(value);
+};
+
+const parseDepartment = (
+  value: unknown,
+  errors: string[],
+  required: boolean,
+): DoctorDepartment | undefined => {
+  if (value === undefined) {
+    if (required) errors.push("Field 'department' is required.");
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    errors.push("Field 'department' must be a string.");
+    return undefined;
+  }
+  const normalized = value.trim() as DoctorDepartment;
+  if (!DOCTOR_DEPARTMENTS.includes(normalized)) {
+    errors.push(
+      `Field 'department' must be one of: ${DOCTOR_DEPARTMENTS.join(", ")}.`,
+    );
+    return undefined;
+  }
+  return normalized;
+};
+
+const parseRequiredString = (
+  payload: UnknownRecord,
+  field: keyof DoctorProfileCreatePayload,
+  errors: string[],
+  min = 1,
+  max = 200,
+): string | undefined => {
+  const raw = payload[field];
+  if (raw === undefined) {
+    errors.push(`Field '${String(field)}' is required.`);
+    return undefined;
+  }
+  if (typeof raw !== "string") {
+    errors.push(`Field '${String(field)}' must be a string.`);
+    return undefined;
+  }
+  const value = raw.trim();
+  if (value.length < min) {
+    errors.push(`Field '${String(field)}' must be at least ${min} character(s).`);
+    return undefined;
+  }
+  if (value.length > max) {
+    errors.push(`Field '${String(field)}' must be at most ${max} character(s).`);
+    return undefined;
+  }
+  return value;
+};
+
+const parseOptionalString = (
+  payload: UnknownRecord,
+  field: keyof DoctorProfileCreatePayload,
+  errors: string[],
+  min = 1,
+  max = 200,
+): string | undefined => {
+  const raw = payload[field];
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    errors.push(`Field '${String(field)}' must be a string.`);
+    return undefined;
+  }
+  const value = raw.trim();
+  if (value.length < min) {
+    errors.push(`Field '${String(field)}' must be at least ${min} character(s).`);
+    return undefined;
+  }
+  if (value.length > max) {
+    errors.push(`Field '${String(field)}' must be at most ${max} character(s).`);
+    return undefined;
+  }
+  return value;
+};
+
+const parseQualifications = (
+  payload: UnknownRecord,
+  errors: string[],
+  required: boolean,
+): string[] | undefined => {
+  const raw = payload.qualifications;
+  if (raw === undefined) {
+    if (required) errors.push("Field 'qualifications' is required.");
+    return undefined;
+  }
+  if (!Array.isArray(raw)) {
+    errors.push("Field 'qualifications' must be an array of strings.");
+    return undefined;
+  }
+  if (raw.length === 0) {
+    errors.push("Field 'qualifications' must contain at least one qualification.");
+    return undefined;
+  }
+  if (raw.some((item) => typeof item !== "string")) {
+    errors.push("Field 'qualifications' must contain only strings.");
+    return undefined;
+  }
+  const values = (raw as string[]).map((item) => item.trim());
+  if (values.some((item) => item.length < 2 || item.length > 120)) {
+    errors.push("Each qualification must be between 2 and 120 characters.");
+    return undefined;
+  }
+  return values;
+};
+
+const parseYearsOfExperience = (
+  payload: UnknownRecord,
+  errors: string[],
+  required: boolean,
+): number | undefined => {
+  const raw = payload.yearsOfExperience;
+  if (raw === undefined) {
+    if (required) errors.push("Field 'yearsOfExperience' is required.");
+    return undefined;
+  }
+  if (typeof raw !== "number" || !Number.isFinite(raw) || !Number.isInteger(raw)) {
+    errors.push("Field 'yearsOfExperience' must be an integer.");
+    return undefined;
+  }
+  if (raw < 0 || raw > 80) {
+    errors.push("Field 'yearsOfExperience' must be between 0 and 80.");
+    return undefined;
+  }
+  return raw;
+};
+
+const parseConsultationFeeBDT = (
+  payload: UnknownRecord,
+  errors: string[],
+  required: boolean,
+): number | undefined => {
+  const raw = payload.consultationFeeBDT;
+  if (raw === undefined) {
+    if (required) errors.push("Field 'consultationFeeBDT' is required.");
+    return undefined;
+  }
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    errors.push("Field 'consultationFeeBDT' must be a number.");
+    return undefined;
+  }
+  if (raw < 0 || raw > 100000) {
+    errors.push("Field 'consultationFeeBDT' must be between 0 and 100000.");
+    return undefined;
+  }
+  return raw;
+};
+
+const parseProfileImagePath = (
+  payload: UnknownRecord,
+  errors: string[],
+): string | undefined => {
+  const raw = payload.profileImagePath;
+  if (raw === undefined) return undefined;
+  if (typeof raw !== "string") {
+    errors.push("Field 'profileImagePath' must be a string.");
+    return undefined;
+  }
+  const value = raw.trim();
+  if (!isSafePublicImagePath(value)) {
+    errors.push(
+      "Field 'profileImagePath' must be a safe root-relative public asset path (e.g. /doctors/name.jpg).",
+    );
+    return undefined;
+  }
+  return value;
+};
+
+const parseMedicalLicenseNumber = (
+  payload: UnknownRecord,
+  errors: string[],
+  required: boolean,
+): string | undefined => {
+  const raw = payload.medicalLicenseNumber;
+  if (raw === undefined) {
+    if (required) errors.push("Field 'medicalLicenseNumber' is required.");
+    return undefined;
+  }
+  if (typeof raw !== "string") {
+    errors.push("Field 'medicalLicenseNumber' must be a string.");
+    return undefined;
+  }
+  const value = normalizeLicenseNumber(raw);
+  if (value.length < 5 || value.length > 50) {
+    errors.push(
+      "Field 'medicalLicenseNumber' must be between 5 and 50 characters after normalization.",
+    );
+    return undefined;
+  }
+  if (!/^[A-Z0-9\- /]+$/.test(value)) {
+    errors.push("Field 'medicalLicenseNumber' contains invalid characters.");
+    return undefined;
+  }
+  return value;
+};
+
+export const doctorCreateSchema = {
+  allowedFields: CREATE_ALLOWED_FIELDS,
+  requiredFields: [
+    "department",
+    "specialtyTitle",
+    "qualifications",
+    "yearsOfExperience",
+    "professionalDescription",
+    "consultationFeeBDT",
+    "medicalLicenseNumber",
+    "city",
+  ] as const,
+  protectedFields: PROTECTED_DOCTOR_FIELDS,
+} as const;
+
+export const doctorUpdateSchema = {
+  allowedFields: UPDATE_ALLOWED_FIELDS,
+  protectedFields: PROTECTED_DOCTOR_FIELDS,
+} as const;
+
+export const doctorListQuerySchema = {
+  allowedFields: ["page", "limit", "department", "specialty", "city", "sort"] as const,
+  sortOptions: DOCTOR_LIST_SORT_OPTIONS,
+  defaults: {
+    page: 1,
+    limit: 10,
+    sort: "newest" as DoctorListSort,
+  },
+  maxLimit: 50,
+} as const;
+
+export const parseDoctorCreatePayload = (
+  input: unknown,
+): ValidationResult<DoctorProfileCreatePayload> => {
+  const errors: string[] = [];
+  if (!isRecord(input)) {
+    return { ok: false, errors: ["Request body must be a JSON object."] };
+  }
+
+  hasProtectedFields(input, errors);
+  hasOnlyAllowedFields(input, CREATE_ALLOWED_FIELDS, errors);
+
+  const department = parseDepartment(input.department, errors, true);
+  const specialtyTitle = parseRequiredString(input, "specialtyTitle", errors, 2, 120);
+  const qualifications = parseQualifications(input, errors, true);
+  const yearsOfExperience = parseYearsOfExperience(input, errors, true);
+  const professionalDescription = parseRequiredString(
+    input,
+    "professionalDescription",
+    errors,
+    20,
+    2000,
+  );
+  const consultationFeeBDT = parseConsultationFeeBDT(input, errors, true);
+  const medicalLicenseNumber = parseMedicalLicenseNumber(input, errors, true);
+  const profileImagePath = parseProfileImagePath(input, errors);
+  const city = parseRequiredString(input, "city", errors, 2, 80);
+  const clinicAffiliation = parseOptionalString(
+    input,
+    "clinicAffiliation",
+    errors,
+    2,
+    160,
+  );
+
+  if (
+    errors.length > 0 ||
+    !department ||
+    !specialtyTitle ||
+    !qualifications ||
+    yearsOfExperience === undefined ||
+    !professionalDescription ||
+    consultationFeeBDT === undefined ||
+    !medicalLicenseNumber ||
+    !city
+  ) {
+    return { ok: false, errors };
+  }
+
+  const data: DoctorProfileCreatePayload = {
+    department,
+    specialtyTitle,
+    qualifications,
+    yearsOfExperience,
+    professionalDescription,
+    consultationFeeBDT,
+    medicalLicenseNumber,
+    city,
+  };
+
+  if (profileImagePath !== undefined) data.profileImagePath = profileImagePath;
+  if (clinicAffiliation !== undefined) data.clinicAffiliation = clinicAffiliation;
+
+  return { ok: true, data };
+};
+
+export const parseDoctorUpdatePayload = (
+  input: unknown,
+): ValidationResult<DoctorProfileUpdatePayload> => {
+  const errors: string[] = [];
+  if (!isRecord(input)) {
+    return { ok: false, errors: ["Request body must be a JSON object."] };
+  }
+
+  hasProtectedFields(input, errors);
+  hasOnlyAllowedFields(input, UPDATE_ALLOWED_FIELDS, errors);
+
+  const data: DoctorProfileUpdatePayload = {};
+
+  if (input.department !== undefined) {
+    const department = parseDepartment(input.department, errors, false);
+    if (department) data.department = department;
+  }
+  if (input.specialtyTitle !== undefined) {
+    const v = parseOptionalString(input, "specialtyTitle", errors, 2, 120);
+    if (v !== undefined) data.specialtyTitle = v;
+  }
+  if (input.qualifications !== undefined) {
+    const v = parseQualifications(input, errors, false);
+    if (v !== undefined) data.qualifications = v;
+  }
+  if (input.yearsOfExperience !== undefined) {
+    const v = parseYearsOfExperience(input, errors, false);
+    if (v !== undefined) data.yearsOfExperience = v;
+  }
+  if (input.professionalDescription !== undefined) {
+    const v = parseOptionalString(input, "professionalDescription", errors, 20, 2000);
+    if (v !== undefined) data.professionalDescription = v;
+  }
+  if (input.consultationFeeBDT !== undefined) {
+    const v = parseConsultationFeeBDT(input, errors, false);
+    if (v !== undefined) data.consultationFeeBDT = v;
+  }
+  if (input.medicalLicenseNumber !== undefined) {
+    const v = parseMedicalLicenseNumber(input, errors, false);
+    if (v !== undefined) data.medicalLicenseNumber = v;
+  }
+  if (input.profileImagePath !== undefined) {
+    const v = parseProfileImagePath(input, errors);
+    if (v !== undefined) data.profileImagePath = v;
+  }
+  if (input.city !== undefined) {
+    const v = parseOptionalString(input, "city", errors, 2, 80);
+    if (v !== undefined) data.city = v;
+  }
+  if (input.clinicAffiliation !== undefined) {
+    const v = parseOptionalString(input, "clinicAffiliation", errors, 2, 160);
+    if (v !== undefined) data.clinicAffiliation = v;
+  }
+
+  if (Object.keys(data).length === 0) {
+    errors.push("At least one valid field must be provided for update.");
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+  return { ok: true, data };
+};
+
+const parsePositiveInt = (
+  value: unknown,
+  field: "page" | "limit",
+  fallback: number,
+  max: number,
+  errors: string[],
+): number => {
+  if (value === undefined || value === "") return fallback;
+  const raw = Array.isArray(value) ? value[0] : value;
+  const n =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string"
+        ? Number(raw)
+        : NaN;
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 1) {
+    errors.push(`Field '${field}' must be a positive integer.`);
+    return fallback;
+  }
+  if (n > max) {
+    errors.push(`Field '${field}' must be less than or equal to ${max}.`);
+    return fallback;
+  }
+  return n;
+};
+
+export const parseDoctorListQuery = (
+  input: unknown,
+): ValidationResult<DoctorListQuery> => {
+  const errors: string[] = [];
+  const source: UnknownRecord = isRecord(input) ? input : {};
+  hasOnlyAllowedFields(source, doctorListQuerySchema.allowedFields, errors);
+
+  const page = parsePositiveInt(
+    source.page,
+    "page",
+    doctorListQuerySchema.defaults.page,
+    10000,
+    errors,
+  );
+  const limit = parsePositiveInt(
+    source.limit,
+    "limit",
+    doctorListQuerySchema.defaults.limit,
+    doctorListQuerySchema.maxLimit,
+    errors,
+  );
+
+  let department: DoctorDepartment | undefined;
+  if (source.department !== undefined && source.department !== "") {
+    const raw = Array.isArray(source.department) ? source.department[0] : source.department;
+    if (typeof raw !== "string") {
+      errors.push("Field 'department' must be a string.");
+    } else {
+      const trimmed = raw.trim() as DoctorDepartment;
+      if (!DOCTOR_DEPARTMENTS.includes(trimmed)) {
+        errors.push(
+          `Field 'department' must be one of: ${DOCTOR_DEPARTMENTS.join(", ")}.`,
+        );
+      } else {
+        department = trimmed;
+      }
+    }
+  }
+
+  let specialty: string | undefined;
+  if (source.specialty !== undefined && source.specialty !== "") {
+    const raw = Array.isArray(source.specialty) ? source.specialty[0] : source.specialty;
+    const v = asTrimmedString(raw);
+    if (!v) errors.push("Field 'specialty' must be a non-empty string.");
+    else if (v.length > 120) errors.push("Field 'specialty' must be at most 120 characters.");
+    else specialty = v;
+  }
+
+  let city: string | undefined;
+  if (source.city !== undefined && source.city !== "") {
+    const raw = Array.isArray(source.city) ? source.city[0] : source.city;
+    const v = asTrimmedString(raw);
+    if (!v) errors.push("Field 'city' must be a non-empty string.");
+    else if (v.length > 80) errors.push("Field 'city' must be at most 80 characters.");
+    else city = v;
+  }
+
+  let sort: DoctorListSort = doctorListQuerySchema.defaults.sort;
+  if (source.sort !== undefined && source.sort !== "") {
+    const raw = Array.isArray(source.sort) ? source.sort[0] : source.sort;
+    if (
+      typeof raw !== "string" ||
+      !DOCTOR_LIST_SORT_OPTIONS.includes(raw.trim() as DoctorListSort)
+    ) {
+      errors.push(
+        `Field 'sort' must be one of: ${DOCTOR_LIST_SORT_OPTIONS.join(", ")}.`,
+      );
+    } else {
+      sort = raw.trim() as DoctorListSort;
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const data: DoctorListQuery = { page, limit, sort };
+  if (department) data.department = department;
+  if (specialty) data.specialty = specialty;
+  if (city) data.city = city;
+  return { ok: true, data };
+};
+
+// Compile-time guard: create payload stays aligned with allowed domain fields.
+// (userId is intentionally server-injected and not part of request payload validation.)
+type _CreatePayloadMustBeSubset = Exclude<
+  keyof DoctorProfileCreatePayload,
+  keyof Omit<DoctorProfileCreateInput, "userId">
+> extends never
+  ? true
+  : never;

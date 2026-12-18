@@ -77,7 +77,8 @@ export interface DoctorProfile {
 
 /**
  * Input shape for creating a doctor profile record.
- * Application/account status fields are intentionally excluded so defaults are enforced by service logic.
+ * Application/account/verification/admin-review fields are intentionally excluded
+ * so system defaults are enforced by service logic.
  */
 export interface DoctorProfileCreateInput {
   userId: ObjectId;
@@ -91,15 +92,13 @@ export interface DoctorProfileCreateInput {
   profileImagePath?: string;
   city: string;
   clinicAffiliation?: string;
-  licenseDocumentRef?: string;
-  profileCompleted?: boolean;
 }
 
 /**
  * Public-safe doctor profile shape for approved listings/details.
- * Internal/sensitive onboarding fields are omitted.
+ * Internal/sensitive identity, licensing, and review fields are omitted.
  */
 export type DoctorPublicProfile = Omit<
   DoctorProfile,
-  "licenseDocumentRef" | "adminReview"
+  "userId" | "medicalLicenseNumber" | "licenseDocumentRef" | "adminReview"
 >;
