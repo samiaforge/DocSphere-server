@@ -9,7 +9,7 @@ export const DOCTOR_DEPARTMENTS = [
   "General Medicine",
 ] as const;
 
-export type DoctorDepartment = (typeof DOCTOR_DEPARTMENTS)[number];
+export type DoctorDepartment = string;
 
 export const DOCTOR_APPLICATION_STATUSES = [
   "pending",

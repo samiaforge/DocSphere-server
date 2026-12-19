@@ -1,11 +1,21 @@
-import express, { type Express, type Request, type Response } from 'express';
+
+import express, {
+  type Express,
+  type Request,
+  type Response,
+} from "express";
+
+import apiRouter from "./routes/index.js";
 
 const app: Express = express();
 
-app.get('/', (req: Request, res: Response) => {
-  res.send('Hello DocSphere!');
+app.use(express.json());
+
+app.get("/", (req: Request, res: Response) => {
+  res.send("Hello DocSphere!");
 });
 
-// app.listen(3000);
+// API routes
+app.use("/api", apiRouter);
 
-export default app
+export default app;
