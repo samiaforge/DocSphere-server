@@ -11,6 +11,9 @@ export interface BetterAuthUserRecord {
   name?: unknown;
   email?: unknown;
   image?: unknown;
+  emailVerified?: unknown;
+  role?: unknown;
+  banned?: unknown;
 }
 
 export const getBetterAuthUserCollection = (

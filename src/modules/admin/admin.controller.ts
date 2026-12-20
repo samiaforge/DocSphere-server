@@ -1,9 +1,13 @@
 import type { Request, Response } from "express";
 import {
   AdminServiceError,
+  getDoctorApplicationById as getDoctorApplicationByIdService,
   listPendingDoctorApplications as listPendingDoctorApplicationsService,
 } from "./admin.service.ts";
-import { parseAdminDoctorListQuery } from "./admin.validation.ts";
+import {
+  parseAdminDoctorIdParam,
+  parseAdminDoctorListQuery,
+} from "./admin.validation.ts";
 
 type ApiSuccess<T> = {
   success: true;
@@ -91,6 +95,33 @@ export const listPendingDoctorApplications = async (
       "Pending doctor applications fetched successfully.",
       result.data,
       result.meta,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const getDoctorApplicationById = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const parsed = parseAdminDoctorIdParam(req.params.id);
+    if (!parsed.ok) {
+      return sendError(res, 400, "Invalid doctor id.", parsed.errors);
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const detail = await getDoctorApplicationByIdService(db, parsed.data);
+    return sendSuccess(
+      res,
+      200,
+      "Doctor application fetched successfully.",
+      detail,
     );
   } catch (error) {
     return handleControllerError(res, error);

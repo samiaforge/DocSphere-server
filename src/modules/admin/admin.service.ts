@@ -2,13 +2,18 @@ import { ObjectId, type Db, type Filter, type Sort } from "mongodb";
 import type { DoctorProfile } from "../doctor/doctor.interface.ts";
 import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
 import type {
+  AdminDoctorAccountSummary,
+  AdminDoctorVerificationDetail,
   AdminDoctorVerificationListItem,
   AdminDoctorVerificationListResult,
 } from "./admin.interface.ts";
 import { getBetterAuthUserCollection } from "./admin.model.ts";
 import type { AdminDoctorListQuery } from "./admin.validation.ts";
 
-export type AdminServiceErrorCode = "VALIDATION_ERROR" | "INTERNAL_ERROR";
+export type AdminServiceErrorCode =
+  | "VALIDATION_ERROR"
+  | "NOT_FOUND"
+  | "INTERNAL_ERROR";
 
 export class AdminServiceError extends Error {
   statusCode: number;
@@ -49,6 +54,18 @@ const toNullableString = (value: unknown): string | null => {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed.length > 0 ? trimmed : null;
+};
+
+const toNullableRole = (value: unknown): string | null => {
+  if (typeof value === "string") return toNullableString(value);
+  if (Array.isArray(value)) {
+    const roles = value
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0);
+    return roles.length > 0 ? roles.join(",") : null;
+  }
+  return null;
 };
 
 type JoinedUser = {
@@ -184,5 +201,78 @@ export const listPendingDoctorApplications = async (
       hasNextPage: query.page < totalPages,
       hasPrevPage: query.page > 1 && totalPages > 0,
     },
+  };
+};
+
+/**
+ * Loads a single doctor application by profile id and joins the linked Better
+ * Auth user. Only non-sensitive account fields (role, ban status, email
+ * verification) are projected; passwords, sessions, and tokens live in other
+ * collections and are never queried here.
+ */
+export const getDoctorApplicationById = async (
+  db: Db,
+  doctorId: ObjectId,
+): Promise<AdminDoctorVerificationDetail> => {
+  const profile = await getDoctorProfileCollection(db).findOne({
+    _id: doctorId,
+  });
+  if (!profile) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Doctor application not found.",
+    );
+  }
+
+  const user = await getBetterAuthUserCollection(db).findOne(
+    { _id: profile.userId },
+    {
+      projection: {
+        _id: 1,
+        name: 1,
+        email: 1,
+        image: 1,
+        role: 1,
+        banned: 1,
+        emailVerified: 1,
+      },
+    },
+  );
+
+  const account: AdminDoctorAccountSummary = user
+    ? {
+        role: toNullableRole(user.role),
+        status: user.banned === true ? "banned" : "active",
+        emailVerified:
+          typeof user.emailVerified === "boolean" ? user.emailVerified : null,
+      }
+    : { role: null, status: "unknown", emailVerified: null };
+
+  return {
+    _id: profile._id,
+    userId: profile.userId,
+    name: toNullableString(user?.name),
+    email: toNullableString(user?.email),
+    profileImage: toNullableString(user?.image),
+    account,
+    department: profile.department,
+    specialtyTitle: profile.specialtyTitle,
+    qualifications: profile.qualifications ?? [],
+    yearsOfExperience: profile.yearsOfExperience,
+    professionalDescription: profile.professionalDescription,
+    consultationFeeBDT: profile.consultationFeeBDT,
+    medicalLicenseNumber: profile.medicalLicenseNumber,
+    profileImagePath: toNullableString(profile.profileImagePath),
+    city: profile.city,
+    clinicAffiliation: toNullableString(profile.clinicAffiliation),
+    profileCompleted: profile.profileCompleted,
+    applicationStatus: profile.applicationStatus,
+    isVerifiedBadge: profile.isVerifiedBadge,
+    accountStatus: profile.accountStatus,
+    licenseDocumentRef: toNullableString(profile.licenseDocumentRef),
+    adminReview: profile.adminReview ?? null,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
   };
 };

@@ -1,3 +1,5 @@
+import { ObjectId } from "mongodb";
+
 export type AdminValidationResult<T> =
   | { ok: true; data: T }
   | { ok: false; errors: string[] };
@@ -70,6 +72,23 @@ const parseSearch = (
     return undefined;
   }
   return trimmed;
+};
+
+/**
+ * Validates a doctor profile id from the request path. Requires the canonical
+ * 24-character hex form: `ObjectId.isValid` alone also accepts arbitrary
+ * 12-character strings, which are not real ObjectId representations.
+ */
+export const parseAdminDoctorIdParam = (
+  input: unknown,
+): AdminValidationResult<ObjectId> => {
+  const raw = Array.isArray(input) ? input[0] : input;
+
+  if (typeof raw !== "string" || !/^[0-9a-fA-F]{24}$/.test(raw)) {
+    return { ok: false, errors: ["Field 'id' must be a valid MongoDB ObjectId."] };
+  }
+
+  return { ok: true, data: new ObjectId(raw) };
 };
 
 export const parseAdminDoctorListQuery = (

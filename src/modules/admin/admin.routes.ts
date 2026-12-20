@@ -3,7 +3,10 @@ import {
   authenticate,
   authorizeRoles,
 } from "../../middleware/auth.middleware.js";
-import { listPendingDoctorApplications } from "./admin.controller.js";
+import {
+  getDoctorApplicationById,
+  listPendingDoctorApplications,
+} from "./admin.controller.js";
 
 export const adminRouter = Router();
 
@@ -13,6 +16,14 @@ adminRouter.get(
   authenticate,
   authorizeRoles("admin"),
   listPendingDoctorApplications,
+);
+
+// Single doctor application details (admin only).
+adminRouter.get(
+  "/doctors/:id",
+  authenticate,
+  authorizeRoles("admin"),
+  getDoctorApplicationById,
 );
 
 export default adminRouter;
