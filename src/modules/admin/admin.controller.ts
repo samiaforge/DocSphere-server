@@ -1,12 +1,16 @@
 import type { Request, Response } from "express";
 import {
   AdminServiceError,
+  approveDoctorApplication as approveDoctorApplicationService,
   getDoctorApplicationById as getDoctorApplicationByIdService,
   listPendingDoctorApplications as listPendingDoctorApplicationsService,
+  rejectDoctorApplication as rejectDoctorApplicationService,
 } from "./admin.service.ts";
 import {
+  parseAdminDoctorApprovePayload,
   parseAdminDoctorIdParam,
   parseAdminDoctorListQuery,
+  parseAdminDoctorRejectPayload,
 } from "./admin.validation.ts";
 
 type ApiSuccess<T> = {
@@ -121,6 +125,100 @@ export const getDoctorApplicationById = async (
       res,
       200,
       "Doctor application fetched successfully.",
+      detail,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const approveDoctorApplication = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const admin = req.user;
+    if (!admin) {
+      return sendError(res, 401, "Authentication required.");
+    }
+
+    const parsedId = parseAdminDoctorIdParam(req.params.id);
+    if (!parsedId.ok) {
+      return sendError(res, 400, "Invalid doctor id.", parsedId.errors);
+    }
+
+    const parsedBody = parseAdminDoctorApprovePayload(req.body);
+    if (!parsedBody.ok) {
+      return sendError(
+        res,
+        400,
+        "Invalid doctor approval payload.",
+        parsedBody.errors,
+      );
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const detail = await approveDoctorApplicationService(
+      db,
+      parsedId.data,
+      admin.id,
+      parsedBody.data,
+    );
+    return sendSuccess(
+      res,
+      200,
+      "Doctor application approved successfully.",
+      detail,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const rejectDoctorApplication = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const admin = req.user;
+    if (!admin) {
+      return sendError(res, 401, "Authentication required.");
+    }
+
+    const parsedId = parseAdminDoctorIdParam(req.params.id);
+    if (!parsedId.ok) {
+      return sendError(res, 400, "Invalid doctor id.", parsedId.errors);
+    }
+
+    const parsedBody = parseAdminDoctorRejectPayload(req.body);
+    if (!parsedBody.ok) {
+      return sendError(
+        res,
+        400,
+        "Invalid doctor rejection payload.",
+        parsedBody.errors,
+      );
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const detail = await rejectDoctorApplicationService(
+      db,
+      parsedId.data,
+      admin.id,
+      parsedBody.data,
+    );
+    return sendSuccess(
+      res,
+      200,
+      "Doctor application rejected successfully.",
       detail,
     );
   } catch (error) {

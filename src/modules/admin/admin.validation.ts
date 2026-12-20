@@ -10,6 +10,33 @@ export interface AdminDoctorListQuery {
   search?: string;
 }
 
+export interface AdminDoctorApprovePayload {
+  reviewNote?: string;
+}
+
+export interface AdminDoctorRejectPayload {
+  reviewNote: string;
+}
+
+/**
+ * Approval accepts only an optional review note. Identity and lifecycle
+ * fields (userId, role, applicationStatus, adminReview, ...) are server-owned
+ * and rejected if a client tries to send them.
+ */
+export const adminDoctorApproveSchema = {
+  allowedFields: ["reviewNote"] as const,
+  maxReviewNoteLength: 500,
+} as const;
+
+/**
+ * Rejection requires a review note so the applicant has an explanation.
+ * Identity and lifecycle fields remain server-owned.
+ */
+export const adminDoctorRejectSchema = {
+  allowedFields: ["reviewNote"] as const,
+  maxReviewNoteLength: 500,
+} as const;
+
 export const adminDoctorListQuerySchema = {
   allowedFields: ["page", "limit", "search"] as const,
   defaults: {
@@ -89,6 +116,91 @@ export const parseAdminDoctorIdParam = (
   }
 
   return { ok: true, data: new ObjectId(raw) };
+};
+
+export const parseAdminDoctorApprovePayload = (
+  input: unknown,
+): AdminValidationResult<AdminDoctorApprovePayload> => {
+  if (input === undefined) return { ok: true, data: {} };
+  if (!isRecord(input)) {
+    return { ok: false, errors: ["Request body must be a JSON object."] };
+  }
+
+  const errors: string[] = [];
+  const allowedFields = new Set<string>(adminDoctorApproveSchema.allowedFields);
+
+  for (const key of Object.keys(input)) {
+    if (!allowedFields.has(key)) {
+      errors.push(`Field '${key}' is not allowed.`);
+    }
+  }
+
+  let reviewNote: string | undefined;
+  if (input.reviewNote !== undefined) {
+    if (typeof input.reviewNote !== "string") {
+      errors.push("Field 'reviewNote' must be a string.");
+    } else {
+      const trimmed = input.reviewNote.trim();
+      if (trimmed.length === 0) {
+        errors.push("Field 'reviewNote' must be a non-empty string.");
+      } else if (
+        trimmed.length > adminDoctorApproveSchema.maxReviewNoteLength
+      ) {
+        errors.push(
+          `Field 'reviewNote' must be at most ${adminDoctorApproveSchema.maxReviewNoteLength} characters.`,
+        );
+      } else {
+        reviewNote = trimmed;
+      }
+    }
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const data: AdminDoctorApprovePayload = {};
+  if (reviewNote) data.reviewNote = reviewNote;
+  return { ok: true, data };
+};
+
+export const parseAdminDoctorRejectPayload = (
+  input: unknown,
+): AdminValidationResult<AdminDoctorRejectPayload> => {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ["Request body must be a JSON object."] };
+  }
+
+  const errors: string[] = [];
+  const allowedFields = new Set<string>(adminDoctorRejectSchema.allowedFields);
+
+  for (const key of Object.keys(input)) {
+    if (!allowedFields.has(key)) {
+      errors.push(`Field '${key}' is not allowed.`);
+    }
+  }
+
+  let reviewNote: string | undefined;
+  if (input.reviewNote === undefined) {
+    errors.push("Field 'reviewNote' is required.");
+  } else if (typeof input.reviewNote !== "string") {
+    errors.push("Field 'reviewNote' must be a string.");
+  } else {
+    const trimmed = input.reviewNote.trim();
+    if (trimmed.length === 0) {
+      errors.push("Field 'reviewNote' must be a non-empty string.");
+    } else if (trimmed.length > adminDoctorRejectSchema.maxReviewNoteLength) {
+      errors.push(
+        `Field 'reviewNote' must be at most ${adminDoctorRejectSchema.maxReviewNoteLength} characters.`,
+      );
+    } else {
+      reviewNote = trimmed;
+    }
+  }
+
+  if (errors.length > 0 || !reviewNote) {
+    return { ok: false, errors };
+  }
+
+  return { ok: true, data: { reviewNote } };
 };
 
 export const parseAdminDoctorListQuery = (

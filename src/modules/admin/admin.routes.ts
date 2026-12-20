@@ -4,8 +4,10 @@ import {
   authorizeRoles,
 } from "../../middleware/auth.middleware.js";
 import {
+  approveDoctorApplication,
   getDoctorApplicationById,
   listPendingDoctorApplications,
+  rejectDoctorApplication,
 } from "./admin.controller.js";
 
 export const adminRouter = Router();
@@ -24,6 +26,22 @@ adminRouter.get(
   authenticate,
   authorizeRoles("admin"),
   getDoctorApplicationById,
+);
+
+// Approve a pending doctor application (admin only).
+adminRouter.patch(
+  "/doctors/:id/approve",
+  authenticate,
+  authorizeRoles("admin"),
+  approveDoctorApplication,
+);
+
+// Reject a pending doctor application (admin only).
+adminRouter.patch(
+  "/doctors/:id/reject",
+  authenticate,
+  authorizeRoles("admin"),
+  rejectDoctorApplication,
 );
 
 export default adminRouter;

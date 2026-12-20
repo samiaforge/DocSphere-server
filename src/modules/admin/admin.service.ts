@@ -1,4 +1,11 @@
-import { ObjectId, type Db, type Filter, type Sort } from "mongodb";
+import {
+  ObjectId,
+  type Db,
+  type Filter,
+  type Sort,
+  type UpdateFilter,
+  type WithId,
+} from "mongodb";
 import type { DoctorProfile } from "../doctor/doctor.interface.ts";
 import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
 import type {
@@ -8,11 +15,16 @@ import type {
   AdminDoctorVerificationListResult,
 } from "./admin.interface.ts";
 import { getBetterAuthUserCollection } from "./admin.model.ts";
-import type { AdminDoctorListQuery } from "./admin.validation.ts";
+import type {
+  AdminDoctorApprovePayload,
+  AdminDoctorListQuery,
+  AdminDoctorRejectPayload,
+} from "./admin.validation.ts";
 
 export type AdminServiceErrorCode =
   | "VALIDATION_ERROR"
   | "NOT_FOUND"
+  | "CONFLICT"
   | "INTERNAL_ERROR";
 
 export class AdminServiceError extends Error {
@@ -66,6 +78,117 @@ const toNullableRole = (value: unknown): string | null => {
     return roles.length > 0 ? roles.join(",") : null;
   }
   return null;
+};
+
+const toObjectId = (
+  value: string | ObjectId,
+  fieldName: string,
+): ObjectId => {
+  if (value instanceof ObjectId) return value;
+  if (typeof value === "string" && /^[0-9a-fA-F]{24}$/.test(value)) {
+    return new ObjectId(value);
+  }
+  throw new AdminServiceError(
+    400,
+    "VALIDATION_ERROR",
+    `Invalid ${fieldName}.`,
+  );
+};
+
+const roleTokens = (value: unknown): string[] => {
+  if (typeof value === "string") {
+    return value.split(",").map((item) => item.trim().toLowerCase());
+  }
+  if (Array.isArray(value)) {
+    return value.flatMap((item) => roleTokens(item));
+  }
+  return [];
+};
+
+/**
+ * Promotes the linked Better Auth account to `operator`, the role that grants
+ * doctor capabilities. An existing `admin` role is never downgraded.
+ */
+const promoteUserToOperator = async (
+  db: Db,
+  userId: ObjectId,
+): Promise<void> => {
+  const users = getBetterAuthUserCollection(db);
+  const user = await users.findOne(
+    { _id: userId },
+    { projection: { _id: 1, role: 1 } },
+  );
+  if (!user) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Linked user account not found.",
+    );
+  }
+
+  // Never downgrade an admin (including comma-separated/array role values).
+  if (roleTokens(user.role).includes("admin")) return;
+
+  const result = await users.updateOne(
+    { _id: userId, role: { $ne: "admin" } },
+    { $set: { role: "operator" } },
+  );
+  if (result.matchedCount === 1) return;
+
+  // The role changed concurrently; only treat an admin role as acceptable.
+  const current = await users.findOne(
+    { _id: userId },
+    { projection: { _id: 1, role: 1 } },
+  );
+  if (!current) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Linked user account not found.",
+    );
+  }
+  if (roleTokens(current.role).includes("admin")) return;
+
+  throw new AdminServiceError(
+    500,
+    "INTERNAL_ERROR",
+    "Failed to update the doctor's account role.",
+  );
+};
+
+/**
+ * Best-effort compensation for the two writes involved in approval (doctor
+ * profile + Better Auth role), since this project does not use transactions.
+ * Only the exact approval written by this request is rolled back.
+ */
+const rollbackApproval = async (
+  db: Db,
+  doctorId: ObjectId,
+  previous: WithId<DoctorProfile>,
+  reviewedAt: Date,
+): Promise<boolean> => {
+  const setFields: Partial<DoctorProfile> = {
+    applicationStatus: previous.applicationStatus,
+    updatedAt: previous.updatedAt,
+  };
+  const update: UpdateFilter<DoctorProfile> = { $set: setFields };
+
+  if (previous.adminReview !== undefined) {
+    setFields.adminReview = previous.adminReview;
+  } else {
+    update.$unset = { adminReview: "" };
+  }
+
+  const result = await getDoctorProfileCollection(db).updateOne(
+    {
+      _id: doctorId,
+      applicationStatus: "approved",
+      "adminReview.reviewedAt": reviewedAt,
+    },
+    update,
+  );
+
+  return result.matchedCount === 1;
 };
 
 type JoinedUser = {
@@ -275,4 +398,225 @@ export const getDoctorApplicationById = async (
     createdAt: profile.createdAt,
     updatedAt: profile.updatedAt,
   };
+};
+
+/**
+ * Approves a pending, completed doctor application and promotes the linked
+ * Better Auth user to `operator`.
+ *
+ * The doctor write is conditional on `applicationStatus: "pending"` and
+ * `profileCompleted: true`, so concurrent/duplicate requests cannot approve
+ * twice. Because MongoDB transactions are not used, a failed role update is
+ * compensated by restoring the previous doctor document state.
+ */
+export const approveDoctorApplication = async (
+  db: Db,
+  doctorId: ObjectId,
+  adminUserId: string | ObjectId,
+  payload: AdminDoctorApprovePayload,
+): Promise<AdminDoctorVerificationDetail> => {
+  const reviewedByUserId = toObjectId(adminUserId, "authenticated user id");
+  const collection = getDoctorProfileCollection(db);
+
+  const profile = await collection.findOne({ _id: doctorId });
+  if (!profile) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Doctor application not found.",
+    );
+  }
+
+  if (profile.applicationStatus !== "pending") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      profile.applicationStatus === "approved"
+        ? "Doctor application has already been approved."
+        : profile.applicationStatus === "rejected"
+          ? "Doctor application has already been rejected."
+          : "Only pending doctor applications can be approved.",
+    );
+  }
+
+  if (!profile.profileCompleted) {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "Doctor application cannot be approved until the profile is complete.",
+    );
+  }
+
+  const users = getBetterAuthUserCollection(db);
+  const user = await users.findOne(
+    { _id: profile.userId },
+    { projection: { _id: 1 } },
+  );
+  if (!user) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Linked user account not found.",
+    );
+  }
+
+  const reviewedAt = new Date();
+  const adminReview = {
+    reviewedByUserId,
+    reviewedAt,
+    ...(payload.reviewNote ? { reviewNote: payload.reviewNote } : {}),
+  };
+
+  const approved = await collection.findOneAndUpdate(
+    {
+      _id: doctorId,
+      applicationStatus: "pending",
+      profileCompleted: true,
+    },
+    {
+      $set: {
+        applicationStatus: "approved",
+        adminReview,
+        updatedAt: reviewedAt,
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!approved) {
+    // A concurrent request changed the document between the read and write.
+    const current = await collection.findOne(
+      { _id: doctorId },
+      { projection: { applicationStatus: 1 } },
+    );
+    if (!current) {
+      throw new AdminServiceError(
+        404,
+        "NOT_FOUND",
+        "Doctor application not found.",
+      );
+    }
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      current.applicationStatus === "approved"
+        ? "Doctor application has already been approved."
+        : "Only pending, completed doctor applications can be approved.",
+    );
+  }
+
+  try {
+    await promoteUserToOperator(db, profile.userId);
+  } catch (error) {
+    const rolledBack = await rollbackApproval(
+      db,
+      doctorId,
+      profile,
+      reviewedAt,
+    ).catch((rollbackError) => {
+      console.error("Failed to roll back doctor approval:", rollbackError);
+      return false;
+    });
+
+    if (!rolledBack) {
+      console.error("Doctor approval partially applied:", error);
+      throw new AdminServiceError(
+        500,
+        "INTERNAL_ERROR",
+        "Approval could not be completed safely. Please review the doctor application before retrying.",
+      );
+    }
+
+    if (error instanceof AdminServiceError) throw error;
+    throw new AdminServiceError(
+      500,
+      "INTERNAL_ERROR",
+      "Failed to update the doctor's account role. Approval was rolled back.",
+    );
+  }
+
+  return getDoctorApplicationById(db, doctorId);
+};
+
+/**
+ * Rejects a pending doctor application with a required admin review note.
+ *
+ * The Better Auth user is intentionally left untouched: rejection never
+ * changes roles. The conditional update on `applicationStatus: "pending"`
+ * makes duplicate/concurrent decisions safe without transactions.
+ */
+export const rejectDoctorApplication = async (
+  db: Db,
+  doctorId: ObjectId,
+  adminUserId: string | ObjectId,
+  payload: AdminDoctorRejectPayload,
+): Promise<AdminDoctorVerificationDetail> => {
+  const reviewedByUserId = toObjectId(adminUserId, "authenticated user id");
+  const collection = getDoctorProfileCollection(db);
+
+  const profile = await collection.findOne({ _id: doctorId });
+  if (!profile) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Doctor application not found.",
+    );
+  }
+
+  if (profile.applicationStatus !== "pending") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      profile.applicationStatus === "approved"
+        ? "Doctor application has already been approved."
+        : profile.applicationStatus === "rejected"
+          ? "Doctor application has already been rejected."
+          : "Only pending doctor applications can be rejected.",
+    );
+  }
+
+  const reviewedAt = new Date();
+  const adminReview = {
+    reviewedByUserId,
+    reviewedAt,
+    reviewNote: payload.reviewNote,
+  };
+
+  const rejected = await collection.findOneAndUpdate(
+    { _id: doctorId, applicationStatus: "pending" },
+    {
+      $set: {
+        applicationStatus: "rejected",
+        adminReview,
+        updatedAt: reviewedAt,
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!rejected) {
+    // A concurrent request changed the document between the read and write.
+    const current = await collection.findOne(
+      { _id: doctorId },
+      { projection: { applicationStatus: 1 } },
+    );
+    if (!current) {
+      throw new AdminServiceError(
+        404,
+        "NOT_FOUND",
+        "Doctor application not found.",
+      );
+    }
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      current.applicationStatus === "rejected"
+        ? "Doctor application has already been rejected."
+        : current.applicationStatus === "approved"
+          ? "Doctor application has already been approved."
+          : "Only pending doctor applications can be rejected.",
+    );
+  }
+
+  return getDoctorApplicationById(db, doctorId);
 };
