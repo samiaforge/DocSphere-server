@@ -330,6 +330,86 @@ export const doctorUpdateSchema = {
   protectedFields: PROTECTED_DOCTOR_FIELDS,
 } as const;
 
+const isBoundedTrimmedString = (
+  value: unknown,
+  min: number,
+  max: number,
+): boolean => {
+  if (typeof value !== "string") return false;
+  const trimmed = value.trim();
+  return trimmed.length >= min && trimmed.length <= max;
+};
+
+/**
+ * Determines whether a doctor profile has all required professional fields
+ * with complete, valid values. Optional profile fields (profile image, clinic
+ * affiliation) and admin-controlled fields do not affect completion.
+ */
+export const isDoctorProfileComplete = (
+  profile: Partial<Record<keyof DoctorProfileCreatePayload, unknown>>,
+): boolean => {
+  if (!isBoundedTrimmedString(profile.department, 1, Number.POSITIVE_INFINITY)) {
+    return false;
+  }
+  if (!isBoundedTrimmedString(profile.specialtyTitle, 2, 120)) {
+    return false;
+  }
+
+  const qualifications = profile.qualifications;
+  if (!Array.isArray(qualifications) || qualifications.length === 0) {
+    return false;
+  }
+  if (
+    qualifications.some(
+      (item) => !isBoundedTrimmedString(item, 2, 120),
+    )
+  ) {
+    return false;
+  }
+
+  const yearsOfExperience = profile.yearsOfExperience;
+  if (
+    typeof yearsOfExperience !== "number" ||
+    !Number.isFinite(yearsOfExperience) ||
+    !Number.isInteger(yearsOfExperience) ||
+    yearsOfExperience < 0 ||
+    yearsOfExperience > 80
+  ) {
+    return false;
+  }
+
+  if (!isBoundedTrimmedString(profile.professionalDescription, 20, 2000)) {
+    return false;
+  }
+
+  const consultationFeeBDT = profile.consultationFeeBDT;
+  if (
+    typeof consultationFeeBDT !== "number" ||
+    !Number.isFinite(consultationFeeBDT) ||
+    consultationFeeBDT < 0 ||
+    consultationFeeBDT > 100000
+  ) {
+    return false;
+  }
+
+  if (typeof profile.medicalLicenseNumber !== "string") {
+    return false;
+  }
+  const normalizedLicense = normalizeLicenseNumber(profile.medicalLicenseNumber);
+  if (normalizedLicense.length < 5 || normalizedLicense.length > 50) {
+    return false;
+  }
+  if (!/^[A-Z0-9\- /]+$/.test(normalizedLicense)) {
+    return false;
+  }
+
+  if (!isBoundedTrimmedString(profile.city, 2, 80)) {
+    return false;
+  }
+
+  return true;
+};
+
 export const doctorListQuerySchema = {
   allowedFields: [
     "page",

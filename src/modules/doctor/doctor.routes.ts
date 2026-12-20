@@ -15,17 +15,19 @@ export const doctorRouter = Router();
 // Public doctor listing
 doctorRouter.get("/", listPublicDoctors);
 
-// Operator/doctor profile management (admins may also manage profiles).
+// Doctor applications and profiles.
+// New applicants start with the default `user` role and must be able to submit
+// and update their own application while it awaits admin approval.
 doctorRouter.post(
   "/",
   authenticate,
-  authorizeRoles("operator", "admin"),
+  authorizeRoles("user", "operator", "admin"),
   createDoctorProfile,
 );
 doctorRouter.patch(
   "/me",
   authenticate,
-  authorizeRoles("operator", "admin"),
+  authorizeRoles("user", "operator", "admin"),
   updateMyDoctorProfile,
 );
 

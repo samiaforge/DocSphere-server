@@ -1,5 +1,15 @@
 import { getDepartmentCollection } from "./department.model.js";
 const DOCTOR_COLLECTION = "doctor_profiles";
+export const listActiveDepartmentNames = async (db) => {
+    const departmentCollection = getDepartmentCollection(db);
+    const departments = await departmentCollection
+        .find({ isActive: true }, { projection: { _id: 0, name: 1 } })
+        .sort({ sortOrder: 1, name: 1 })
+        .toArray();
+    return departments
+        .map((department) => department.name)
+        .filter((name) => typeof name === "string" && name.trim().length > 0);
+};
 export const listDepartments = async (db) => {
     const departmentCollection = getDepartmentCollection(db);
     // Get all active departments in display order.

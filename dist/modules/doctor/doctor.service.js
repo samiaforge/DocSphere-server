@@ -1,5 +1,7 @@
 import { ObjectId } from "mongodb";
 import { getDoctorProfileCollection } from "./doctor.model.js";
+import { listActiveDepartmentNames } from "../department/department.service.js";
+import { isDoctorProfileComplete, } from "./doctor.validation.js";
 export class DoctorServiceError extends Error {
     statusCode;
     code;
@@ -41,6 +43,15 @@ const toObjectId = (value, fieldName) => {
         return new ObjectId(value);
     }
     throw new DoctorServiceError(400, "VALIDATION_ERROR", `Invalid ${fieldName}.`);
+};
+const assertActiveDepartment = async (db, department, message) => {
+    const activeDepartments = await listActiveDepartmentNames(db);
+    if (activeDepartments.includes(department))
+        return;
+    const detail = activeDepartments.length > 0
+        ? `Field 'department' must be one of: ${activeDepartments.join(", ")}.`
+        : "Field 'department' must reference an active department.";
+    throw new DoctorServiceError(400, "VALIDATION_ERROR", message, [detail]);
 };
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const getSort = (sort) => {
@@ -104,8 +115,15 @@ const handleDuplicateKeyError = (error) => {
 export const createDoctorProfile = async (db, authenticatedUserId, payload) => {
     const userId = toObjectId(authenticatedUserId, "authenticated user id");
     const collection = getDoctorProfileCollection(db);
+    // Explicitly reject duplicate applications even if the unique index has not
+    // been initialized yet. The unique index still guards concurrent requests.
+    const existing = await collection.findOne({ userId }, { projection: { _id: 1 } });
+    if (existing) {
+        throw new DoctorServiceError(409, "CONFLICT", "A doctor profile already exists for this user.");
+    }
+    await assertActiveDepartment(db, payload.department, "Invalid doctor profile payload.");
     const now = new Date();
-    const doc = {
+    const profileFields = {
         userId,
         department: payload.department,
         specialtyTitle: payload.specialtyTitle,
@@ -115,8 +133,12 @@ export const createDoctorProfile = async (db, authenticatedUserId, payload) => {
         consultationFeeBDT: payload.consultationFeeBDT,
         medicalLicenseNumber: payload.medicalLicenseNumber,
         city: payload.city,
+    };
+    const doc = {
+        ...profileFields,
+        // Server-controlled lifecycle field derived from the profile data.
+        profileCompleted: isDoctorProfileComplete(profileFields),
         // Server-controlled defaults (never client-controlled).
-        profileCompleted: false,
         applicationStatus: "pending",
         accountStatus: "active",
         isVerifiedBadge: false,
@@ -137,9 +159,20 @@ export const createDoctorProfile = async (db, authenticatedUserId, payload) => {
         return handleDuplicateKeyError(error);
     }
 };
-export const updateMyDoctorProfile = async (db, authenticatedUserId, payload) => {
+export const updateMyDoctorProfile = async (db, authenticatedUserId, payload, actorRole) => {
     const userId = toObjectId(authenticatedUserId, "authenticated user id");
     const collection = getDoctorProfileCollection(db);
+    const isApplicant = actorRole === "user";
+    const existing = await collection.findOne({ userId });
+    if (!existing) {
+        throw new DoctorServiceError(404, "NOT_FOUND", "Doctor profile not found.");
+    }
+    if (isApplicant && existing.applicationStatus !== "pending") {
+        throw new DoctorServiceError(403, "FORBIDDEN", "Doctor profile can only be updated while the application is pending.");
+    }
+    if (payload.department !== undefined) {
+        await assertActiveDepartment(db, payload.department, "Invalid doctor profile payload.");
+    }
     const updateFields = {
         updatedAt: new Date(),
     };
@@ -168,9 +201,25 @@ export const updateMyDoctorProfile = async (db, authenticatedUserId, payload) =>
     if (payload.clinicAffiliation !== undefined) {
         updateFields.clinicAffiliation = payload.clinicAffiliation;
     }
+    // Completion is always recalculated from the resulting profile data.
+    updateFields.profileCompleted = isDoctorProfileComplete({
+        ...existing,
+        ...updateFields,
+    });
     try {
-        const updated = await collection.findOneAndUpdate({ userId }, { $set: updateFields }, { returnDocument: "after" });
+        // Applicants may only update while pending; keep the status guard in the
+        // write filter so a concurrent admin decision cannot be bypassed.
+        const updateFilter = isApplicant
+            ? { userId, applicationStatus: "pending" }
+            : { userId };
+        const updated = await collection.findOneAndUpdate(updateFilter, { $set: updateFields }, { returnDocument: "after" });
         if (!updated) {
+            if (isApplicant) {
+                const existing = await collection.findOne({ userId }, { projection: { _id: 1 } });
+                if (existing) {
+                    throw new DoctorServiceError(403, "FORBIDDEN", "Doctor profile can only be updated while the application is pending.");
+                }
+            }
             throw new DoctorServiceError(404, "NOT_FOUND", "Doctor profile not found.");
         }
         return updated;
@@ -183,6 +232,9 @@ export const updateMyDoctorProfile = async (db, authenticatedUserId, payload) =>
 };
 export const listPublicDoctors = async (db, query) => {
     const collection = getDoctorProfileCollection(db);
+    if (query.department) {
+        await assertActiveDepartment(db, query.department, "Invalid doctor list query.");
+    }
     const filter = {
         applicationStatus: "approved",
         accountStatus: "active",

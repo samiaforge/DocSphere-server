@@ -7,16 +7,20 @@ import type {
 } from "./doctor.interface.ts";
 import { getDoctorProfileCollection } from "./doctor.model.ts";
 import { listActiveDepartmentNames } from "../department/department.service.ts";
-import type {
-  DoctorListQuery,
-  DoctorProfileCreatePayload,
-  DoctorProfileUpdatePayload,
+import {
+  isDoctorProfileComplete,
+  type DoctorListQuery,
+  type DoctorProfileCreatePayload,
+  type DoctorProfileUpdatePayload,
 } from "./doctor.validation.ts";
+
+import type { UserRole } from "../../types/auth.ts";
 
 export type ServiceErrorCode =
   | "VALIDATION_ERROR"
   | "NOT_FOUND"
   | "CONFLICT"
+  | "FORBIDDEN"
   | "INTERNAL_ERROR";
 
 export class DoctorServiceError extends Error {
@@ -203,11 +207,26 @@ export const createDoctorProfile = async (
   payload: DoctorProfileCreatePayload,
 ): Promise<DoctorProfile> => {
   const userId = toObjectId(authenticatedUserId, "authenticated user id");
-  await assertActiveDepartment(db, payload.department, "Invalid doctor profile payload.");
   const collection = getDoctorProfileCollection(db);
+
+  // Explicitly reject duplicate applications even if the unique index has not
+  // been initialized yet. The unique index still guards concurrent requests.
+  const existing = await collection.findOne(
+    { userId },
+    { projection: { _id: 1 } },
+  );
+  if (existing) {
+    throw new DoctorServiceError(
+      409,
+      "CONFLICT",
+      "A doctor profile already exists for this user.",
+    );
+  }
+
+  await assertActiveDepartment(db, payload.department, "Invalid doctor profile payload.");
   const now = new Date();
 
-  const doc: Omit<DoctorProfile, "_id"> = {
+  const profileFields = {
     userId,
     department: payload.department,
     specialtyTitle: payload.specialtyTitle,
@@ -217,8 +236,13 @@ export const createDoctorProfile = async (
     consultationFeeBDT: payload.consultationFeeBDT,
     medicalLicenseNumber: payload.medicalLicenseNumber,
     city: payload.city,
+  };
+
+  const doc: Omit<DoctorProfile, "_id"> = {
+    ...profileFields,
+    // Server-controlled lifecycle field derived from the profile data.
+    profileCompleted: isDoctorProfileComplete(profileFields),
     // Server-controlled defaults (never client-controlled).
-    profileCompleted: false,
     applicationStatus: "pending",
     accountStatus: "active",
     isVerifiedBadge: false,
@@ -245,12 +269,27 @@ export const updateMyDoctorProfile = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
   payload: DoctorProfileUpdatePayload,
+  actorRole: UserRole,
 ): Promise<DoctorProfile> => {
   const userId = toObjectId(authenticatedUserId, "authenticated user id");
+  const collection = getDoctorProfileCollection(db);
+  const isApplicant = actorRole === "user";
+
+  const existing = await collection.findOne({ userId });
+  if (!existing) {
+    throw new DoctorServiceError(404, "NOT_FOUND", "Doctor profile not found.");
+  }
+  if (isApplicant && existing.applicationStatus !== "pending") {
+    throw new DoctorServiceError(
+      403,
+      "FORBIDDEN",
+      "Doctor profile can only be updated while the application is pending.",
+    );
+  }
+
   if (payload.department !== undefined) {
     await assertActiveDepartment(db, payload.department, "Invalid doctor profile payload.");
   }
-  const collection = getDoctorProfileCollection(db);
 
   const updateFields: Partial<DoctorProfile> = {
     updatedAt: new Date(),
@@ -277,14 +316,39 @@ export const updateMyDoctorProfile = async (
     updateFields.clinicAffiliation = payload.clinicAffiliation;
   }
 
+  // Completion is always recalculated from the resulting profile data.
+  updateFields.profileCompleted = isDoctorProfileComplete({
+    ...existing,
+    ...updateFields,
+  });
+
   try {
+    // Applicants may only update while pending; keep the status guard in the
+    // write filter so a concurrent admin decision cannot be bypassed.
+    const updateFilter: Filter<DoctorProfile> = isApplicant
+      ? { userId, applicationStatus: "pending" }
+      : { userId };
+
     const updated = await collection.findOneAndUpdate(
-      { userId },
+      updateFilter,
       { $set: updateFields },
       { returnDocument: "after" },
     );
 
     if (!updated) {
+      if (isApplicant) {
+        const existing = await collection.findOne(
+          { userId },
+          { projection: { _id: 1 } },
+        );
+        if (existing) {
+          throw new DoctorServiceError(
+            403,
+            "FORBIDDEN",
+            "Doctor profile can only be updated while the application is pending.",
+          );
+        }
+      }
       throw new DoctorServiceError(404, "NOT_FOUND", "Doctor profile not found.");
     }
 

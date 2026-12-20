@@ -1,4 +1,5 @@
 ﻿import type { Request, Response } from "express";
+import type { UserRole } from "../../types/auth.ts";
 import {
   createDoctorProfile as createDoctorProfileService,
   DoctorServiceError,
@@ -11,15 +12,9 @@ import {
   parseDoctorUpdatePayload,
 } from "./doctor.validation.ts";
 
-/**
- * Minimal request-context shape expected from verified auth middleware.
- * No auth middleware exists in this codebase yet; this type is a local adapter
- * point only (no authentication logic is implemented here).
- */
-type AuthenticatedRequest = Request & {
-  user?: {
-    id?: string;
-  };
+type AuthenticatedUser = {
+  id: string;
+  role: UserRole;
 };
 
 type ApiSuccess<T> = {
@@ -53,10 +48,12 @@ const sendError = (res: Response, statusCode: number, message: string, errors?: 
   return res.status(statusCode).json(body);
 };
 
-const getAuthenticatedUserId = (req: Request): string | null => {
-  const authReq = req as AuthenticatedRequest;
-  const id = authReq.user?.id;
-  return typeof id === "string" && id.trim().length > 0 ? id : null;
+const getAuthenticatedUser = (req: Request): AuthenticatedUser | null => {
+  const user = req.user;
+  if (!user) return null;
+  const id = typeof user.id === "string" ? user.id.trim() : "";
+  if (!id) return null;
+  return { id, role: user.role };
 };
 
 const toSafeDoctorProfileResponse = (profile: {
@@ -122,8 +119,8 @@ const handleControllerError = (res: Response, error: unknown) => {
 
 export const createDoctorProfile = async (req: Request, res: Response) => {
   try {
-    const authenticatedUserId = getAuthenticatedUserId(req);
-    if (!authenticatedUserId) {
+    const authenticatedUser = getAuthenticatedUser(req);
+    if (!authenticatedUser) {
       return sendError(res, 401, "Authentication required.");
     }
 
@@ -137,7 +134,7 @@ export const createDoctorProfile = async (req: Request, res: Response) => {
       return sendError(res, 500, "Internal server error.");
     }
 
-    const profile = await createDoctorProfileService(db, authenticatedUserId, parsed.data);
+    const profile = await createDoctorProfileService(db, authenticatedUser.id, parsed.data);
     return sendSuccess(
       res,
       201,
@@ -151,8 +148,8 @@ export const createDoctorProfile = async (req: Request, res: Response) => {
 
 export const updateMyDoctorProfile = async (req: Request, res: Response) => {
   try {
-    const authenticatedUserId = getAuthenticatedUserId(req);
-    if (!authenticatedUserId) {
+    const authenticatedUser = getAuthenticatedUser(req);
+    if (!authenticatedUser) {
       return sendError(res, 401, "Authentication required.");
     }
 
@@ -166,7 +163,12 @@ export const updateMyDoctorProfile = async (req: Request, res: Response) => {
       return sendError(res, 500, "Internal server error.");
     }
 
-    const profile = await updateMyDoctorProfileService(db, authenticatedUserId, parsed.data);
+    const profile = await updateMyDoctorProfileService(
+      db,
+      authenticatedUser.id,
+      parsed.data,
+      authenticatedUser.role,
+    );
     return sendSuccess(
       res,
       200,

@@ -1,4 +1,3 @@
-import { DOCTOR_DEPARTMENTS, } from "./doctor.interface.js";
 export const PROTECTED_DOCTOR_FIELDS = [
     "userId",
     "applicationStatus",
@@ -64,7 +63,6 @@ const isSafePublicImagePath = (value) => {
         return false;
     return /\.(png|jpg|jpeg|webp|avif|gif|svg)$/i.test(value);
 };
-const isDoctorDepartment = (value) => DOCTOR_DEPARTMENTS.includes(value);
 const parseDepartment = (value, errors, required) => {
     if (value === undefined) {
         if (required)
@@ -76,10 +74,11 @@ const parseDepartment = (value, errors, required) => {
         return undefined;
     }
     const normalized = value.trim();
-    if (!isDoctorDepartment(normalized)) {
-        errors.push(`Field 'department' must be one of: ${DOCTOR_DEPARTMENTS.join(", ")}.`);
+    if (normalized.length === 0) {
+        errors.push("Field 'department' must be a non-empty string.");
         return undefined;
     }
+    // Active-department membership is validated against MongoDB in the service layer.
     return normalized;
 };
 const parseRequiredString = (payload, field, errors, min = 1, max = 200) => {
@@ -236,6 +235,64 @@ export const doctorCreateSchema = {
 export const doctorUpdateSchema = {
     allowedFields: UPDATE_ALLOWED_FIELDS,
     protectedFields: PROTECTED_DOCTOR_FIELDS,
+};
+const isBoundedTrimmedString = (value, min, max) => {
+    if (typeof value !== "string")
+        return false;
+    const trimmed = value.trim();
+    return trimmed.length >= min && trimmed.length <= max;
+};
+/**
+ * Determines whether a doctor profile has all required professional fields
+ * with complete, valid values. Optional profile fields (profile image, clinic
+ * affiliation) and admin-controlled fields do not affect completion.
+ */
+export const isDoctorProfileComplete = (profile) => {
+    if (!isBoundedTrimmedString(profile.department, 1, Number.POSITIVE_INFINITY)) {
+        return false;
+    }
+    if (!isBoundedTrimmedString(profile.specialtyTitle, 2, 120)) {
+        return false;
+    }
+    const qualifications = profile.qualifications;
+    if (!Array.isArray(qualifications) || qualifications.length === 0) {
+        return false;
+    }
+    if (qualifications.some((item) => !isBoundedTrimmedString(item, 2, 120))) {
+        return false;
+    }
+    const yearsOfExperience = profile.yearsOfExperience;
+    if (typeof yearsOfExperience !== "number" ||
+        !Number.isFinite(yearsOfExperience) ||
+        !Number.isInteger(yearsOfExperience) ||
+        yearsOfExperience < 0 ||
+        yearsOfExperience > 80) {
+        return false;
+    }
+    if (!isBoundedTrimmedString(profile.professionalDescription, 20, 2000)) {
+        return false;
+    }
+    const consultationFeeBDT = profile.consultationFeeBDT;
+    if (typeof consultationFeeBDT !== "number" ||
+        !Number.isFinite(consultationFeeBDT) ||
+        consultationFeeBDT < 0 ||
+        consultationFeeBDT > 100000) {
+        return false;
+    }
+    if (typeof profile.medicalLicenseNumber !== "string") {
+        return false;
+    }
+    const normalizedLicense = normalizeLicenseNumber(profile.medicalLicenseNumber);
+    if (normalizedLicense.length < 5 || normalizedLicense.length > 50) {
+        return false;
+    }
+    if (!/^[A-Z0-9\- /]+$/.test(normalizedLicense)) {
+        return false;
+    }
+    if (!isBoundedTrimmedString(profile.city, 2, 80)) {
+        return false;
+    }
+    return true;
 };
 export const doctorListQuerySchema = {
     allowedFields: [
@@ -436,8 +493,8 @@ export const parseDoctorListQuery = (input) => {
         }
         else {
             const trimmed = raw.trim();
-            if (!isDoctorDepartment(trimmed)) {
-                errors.push(`Field 'department' must be one of: ${DOCTOR_DEPARTMENTS.join(", ")}.`);
+            if (trimmed.length === 0) {
+                errors.push("Field 'department' must be a non-empty string.");
             }
             else {
                 department = trimmed;

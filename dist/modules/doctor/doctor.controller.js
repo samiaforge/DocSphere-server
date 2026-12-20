@@ -12,10 +12,14 @@ const sendError = (res, statusCode, message, errors) => {
         body.errors = errors;
     return res.status(statusCode).json(body);
 };
-const getAuthenticatedUserId = (req) => {
-    const authReq = req;
-    const id = authReq.user?.id;
-    return typeof id === "string" && id.trim().length > 0 ? id : null;
+const getAuthenticatedUser = (req) => {
+    const user = req.user;
+    if (!user)
+        return null;
+    const id = typeof user.id === "string" ? user.id.trim() : "";
+    if (!id)
+        return null;
+    return { id, role: user.role };
 };
 const toSafeDoctorProfileResponse = (profile) => {
     return {
@@ -59,8 +63,8 @@ const handleControllerError = (res, error) => {
 };
 export const createDoctorProfile = async (req, res) => {
     try {
-        const authenticatedUserId = getAuthenticatedUserId(req);
-        if (!authenticatedUserId) {
+        const authenticatedUser = getAuthenticatedUser(req);
+        if (!authenticatedUser) {
             return sendError(res, 401, "Authentication required.");
         }
         const parsed = parseDoctorCreatePayload(req.body);
@@ -71,7 +75,7 @@ export const createDoctorProfile = async (req, res) => {
         if (!db) {
             return sendError(res, 500, "Internal server error.");
         }
-        const profile = await createDoctorProfileService(db, authenticatedUserId, parsed.data);
+        const profile = await createDoctorProfileService(db, authenticatedUser.id, parsed.data);
         return sendSuccess(res, 201, "Doctor profile created successfully.", toSafeDoctorProfileResponse(profile));
     }
     catch (error) {
@@ -80,8 +84,8 @@ export const createDoctorProfile = async (req, res) => {
 };
 export const updateMyDoctorProfile = async (req, res) => {
     try {
-        const authenticatedUserId = getAuthenticatedUserId(req);
-        if (!authenticatedUserId) {
+        const authenticatedUser = getAuthenticatedUser(req);
+        if (!authenticatedUser) {
             return sendError(res, 401, "Authentication required.");
         }
         const parsed = parseDoctorUpdatePayload(req.body);
@@ -92,7 +96,7 @@ export const updateMyDoctorProfile = async (req, res) => {
         if (!db) {
             return sendError(res, 500, "Internal server error.");
         }
-        const profile = await updateMyDoctorProfileService(db, authenticatedUserId, parsed.data);
+        const profile = await updateMyDoctorProfileService(db, authenticatedUser.id, parsed.data, authenticatedUser.role);
         return sendSuccess(res, 200, "Doctor profile updated successfully.", toSafeDoctorProfileResponse(profile));
     }
     catch (error) {
