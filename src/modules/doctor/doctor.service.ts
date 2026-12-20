@@ -285,15 +285,45 @@ export const listPublicDoctors = async (
     accountStatus: "active",
     profileCompleted: true,
   };
+  const andClauses: Filter<DoctorProfile>[] = [];
 
   if (query.department) {
     filter.department = query.department as DoctorDepartment;
   }
   if (query.city) {
+    // Location-based filtering uses existing profile fields (city; "location" is accepted as an alias by validation).
     filter.city = { $regex: `^${escapeRegex(query.city)}$`, $options: "i" };
   }
   if (query.specialty) {
-    filter.specialtyTitle = { $regex: escapeRegex(query.specialty), $options: "i" };
+    andClauses.push({
+      specialtyTitle: { $regex: escapeRegex(query.specialty), $options: "i" },
+    });
+  }
+  if (query.minFee !== undefined || query.maxFee !== undefined) {
+    const feeFilter: { $gte?: number; $lte?: number } = {};
+    if (query.minFee !== undefined) feeFilter.$gte = query.minFee;
+    if (query.maxFee !== undefined) feeFilter.$lte = query.maxFee;
+    filter.consultationFeeBDT = feeFilter;
+  }
+  if (query.search) {
+    const searchRegex = { $regex: escapeRegex(query.search), $options: "i" };
+    const matchingUsers = await db
+      .collection<BetterAuthUserNameRecord>(BETTER_AUTH_USER_COLLECTION)
+      .find({ name: searchRegex }, { projection: { _id: 1 } })
+      .toArray();
+    const matchedUserIds = matchingUsers
+      .map((user) => user._id)
+      .filter((id): id is ObjectId => id instanceof ObjectId);
+
+    const searchOr: Filter<DoctorProfile>[] = [{ specialtyTitle: searchRegex }];
+    if (matchedUserIds.length > 0) {
+      searchOr.push({ userId: { $in: matchedUserIds } });
+    }
+    andClauses.push({ $or: searchOr });
+  }
+
+  if (andClauses.length > 0) {
+    filter.$and = andClauses;
   }
 
   const skip = (query.page - 1) * query.limit;

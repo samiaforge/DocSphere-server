@@ -61,9 +61,12 @@ export type DoctorProfileUpdatePayload = Partial<DoctorProfileCreatePayload>;
 export interface DoctorListQuery {
   page: number;
   limit: number;
+  search?: string;
   department?: DoctorDepartment;
   specialty?: string;
   city?: string;
+  minFee?: number;
+  maxFee?: number;
   sort: DoctorListSort;
 }
 
@@ -333,7 +336,18 @@ export const doctorUpdateSchema = {
 } as const;
 
 export const doctorListQuerySchema = {
-  allowedFields: ["page", "limit", "department", "specialty", "city", "sort"] as const,
+  allowedFields: [
+    "page",
+    "limit",
+    "search",
+    "department",
+    "specialty",
+    "city",
+    "location",
+    "minFee",
+    "maxFee",
+    "sort",
+  ] as const,
   sortOptions: DOCTOR_LIST_SORT_OPTIONS,
   defaults: {
     page: 1,
@@ -496,6 +510,52 @@ const parsePositiveInt = (
   return n;
 };
 
+const parseOptionalQueryString = (
+  source: UnknownRecord,
+  field: "search" | "specialty" | "city" | "location",
+  maxLength: number,
+  errors: string[],
+): string | undefined => {
+  const rawValue = source[field];
+  if (rawValue === undefined || rawValue === "") return undefined;
+  const raw = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+  const value = asTrimmedString(raw);
+  if (!value) {
+    errors.push(`Field '${field}' must be a non-empty string.`);
+    return undefined;
+  }
+  if (value.length > maxLength) {
+    errors.push(`Field '${field}' must be at most ${maxLength} characters.`);
+    return undefined;
+  }
+  return value;
+};
+
+const parseOptionalFee = (
+  source: UnknownRecord,
+  field: "minFee" | "maxFee",
+  errors: string[],
+): number | undefined => {
+  const rawValue = source[field];
+  if (rawValue === undefined || rawValue === "") return undefined;
+  const raw = Array.isArray(rawValue) ? rawValue[0] : rawValue;
+  const n =
+    typeof raw === "number"
+      ? raw
+      : typeof raw === "string"
+        ? Number(raw)
+        : NaN;
+  if (!Number.isFinite(n)) {
+    errors.push(`Field '${field}' must be a valid number.`);
+    return undefined;
+  }
+  if (n < 0 || n > 100000) {
+    errors.push(`Field '${field}' must be between 0 and 100000.`);
+    return undefined;
+  }
+  return n;
+};
+
 export const parseDoctorListQuery = (
   input: unknown,
 ): ValidationResult<DoctorListQuery> => {
@@ -535,22 +595,15 @@ export const parseDoctorListQuery = (
     }
   }
 
-  let specialty: string | undefined;
-  if (source.specialty !== undefined && source.specialty !== "") {
-    const raw = Array.isArray(source.specialty) ? source.specialty[0] : source.specialty;
-    const v = asTrimmedString(raw);
-    if (!v) errors.push("Field 'specialty' must be a non-empty string.");
-    else if (v.length > 120) errors.push("Field 'specialty' must be at most 120 characters.");
-    else specialty = v;
-  }
+  const search = parseOptionalQueryString(source, "search", 120, errors);
+  const specialty = parseOptionalQueryString(source, "specialty", 120, errors);
+  const city = parseOptionalQueryString(source, "city", 80, errors);
+  const location = parseOptionalQueryString(source, "location", 80, errors);
+  const minFee = parseOptionalFee(source, "minFee", errors);
+  const maxFee = parseOptionalFee(source, "maxFee", errors);
 
-  let city: string | undefined;
-  if (source.city !== undefined && source.city !== "") {
-    const raw = Array.isArray(source.city) ? source.city[0] : source.city;
-    const v = asTrimmedString(raw);
-    if (!v) errors.push("Field 'city' must be a non-empty string.");
-    else if (v.length > 80) errors.push("Field 'city' must be at most 80 characters.");
-    else city = v;
+  if (minFee !== undefined && maxFee !== undefined && minFee > maxFee) {
+    errors.push("Field 'minFee' must be less than or equal to 'maxFee'.");
   }
 
   let sort: DoctorListSort = doctorListQuerySchema.defaults.sort;
@@ -570,10 +623,14 @@ export const parseDoctorListQuery = (
 
   if (errors.length > 0) return { ok: false, errors };
 
+  const resolvedCity = city ?? location;
   const data: DoctorListQuery = { page, limit, sort };
+  if (search) data.search = search;
   if (department) data.department = department;
   if (specialty) data.specialty = specialty;
-  if (city) data.city = city;
+  if (resolvedCity) data.city = resolvedCity;
+  if (minFee !== undefined) data.minFee = minFee;
+  if (maxFee !== undefined) data.maxFee = maxFee;
   return { ok: true, data };
 };
 
