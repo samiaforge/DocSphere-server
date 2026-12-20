@@ -27,6 +27,20 @@ export type ActiveAppointmentStatus =
   (typeof ACTIVE_APPOINTMENT_STATUSES)[number];
 
 /**
+ * Payment state of a booking. Persisted on the appointment so the operator
+ * queue always reads real data; the payment module owns transitions to `paid`
+ * or `refunded`.
+ */
+export const APPOINTMENT_PAYMENT_STATUSES = [
+  "unpaid",
+  "paid",
+  "refunded",
+] as const;
+
+export type AppointmentPaymentStatus =
+  (typeof APPOINTMENT_PAYMENT_STATUSES)[number];
+
+/**
  * Patient booking for one consultation slot.
  *
  * `doctorId`, `date`, `startTime`, `endTime`, `mode`, fee and clinic affiliation
@@ -45,6 +59,8 @@ export interface Appointment {
   mode: SlotMode;
   consultationFeeBDT: number;
   status: AppointmentStatus;
+  /** Optional for appointments created before payment tracking existed. */
+  paymentStatus?: AppointmentPaymentStatus;
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -62,6 +78,7 @@ export interface AppointmentDoctorSummary {
 
 export interface AppointmentPatientSummary {
   name: string | null;
+  email: string | null;
   profileImage: string | null;
 }
 
@@ -71,6 +88,7 @@ export interface AppointmentPatientSummary {
  */
 export interface AppointmentView extends Omit<Appointment, "_id"> {
   _id: ObjectId;
+  paymentStatus: AppointmentPaymentStatus;
   doctor: AppointmentDoctorSummary | null;
   patient?: AppointmentPatientSummary;
 }

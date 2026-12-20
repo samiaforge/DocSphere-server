@@ -61,6 +61,7 @@ const BETTER_AUTH_USER_COLLECTION = "user" as const;
 type BetterAuthUserRecord = {
   _id: ObjectId | string;
   name?: unknown;
+  email?: unknown;
   image?: unknown;
 };
 
@@ -216,13 +217,14 @@ const resolvePatientSummaries = async (
     .collection<BetterAuthUserRecord>(BETTER_AUTH_USER_COLLECTION)
     .find(
       { _id: { $in: idMatchers } },
-      { projection: { _id: 1, name: 1, image: 1 } },
+      { projection: { _id: 1, name: 1, email: 1, image: 1 } },
     )
     .toArray();
 
   for (const user of users) {
     summaryById.set(user._id.toString(), {
       name: toNullableString(user.name),
+      email: toNullableString(user.email),
       profileImage: toNullableString(user.image),
     });
   }
@@ -230,11 +232,48 @@ const resolvePatientSummaries = async (
   for (const id of uniqueIds) {
     const key = id.toString();
     if (!summaryById.has(key)) {
-      summaryById.set(key, { name: null, profileImage: null });
+      summaryById.set(key, {
+        name: null,
+        email: null,
+        profileImage: null,
+      });
     }
   }
 
   return summaryById;
+};
+
+const escapeRegExp = (value: string): string =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * Finds Better Auth users whose name or email matches the search term and
+ * returns their ids in the ObjectId form stored on appointments.
+ */
+const resolvePatientUserIdsMatchingSearch = async (
+  db: Db,
+  search: string,
+): Promise<ObjectId[]> => {
+  const pattern = new RegExp(escapeRegExp(search), "i");
+
+  const users = await db
+    .collection<BetterAuthUserRecord>(BETTER_AUTH_USER_COLLECTION)
+    .find(
+      { $or: [{ name: pattern }, { email: pattern }] },
+      { projection: { _id: 1 } },
+    )
+    .toArray();
+
+  const ids = new Map<string, ObjectId>();
+  for (const user of users) {
+    if (user._id instanceof ObjectId) {
+      ids.set(user._id.toHexString(), user._id);
+    } else if (/^[0-9a-fA-F]{24}$/.test(user._id)) {
+      ids.set(user._id, new ObjectId(user._id));
+    }
+  }
+
+  return [...ids.values()];
 };
 
 const resolveDoctorSummaries = async (
@@ -291,7 +330,13 @@ const toAppointmentView = (
   patient?: AppointmentPatientSummary,
 ): AppointmentView => {
   const { _id, ...rest } = appointment;
-  const view: AppointmentView = { _id, ...rest, doctor };
+  const view: AppointmentView = {
+    ...rest,
+    _id,
+    // Appointments created before payment tracking have no stored value.
+    paymentStatus: rest.paymentStatus ?? "unpaid",
+    doctor,
+  };
   if (patient) view.patient = patient;
   return view;
 };
@@ -405,6 +450,7 @@ export const createAppointment = async (
     mode: slot.mode,
     consultationFeeBDT: slot.consultationFeeBDT,
     status: "pending",
+    paymentStatus: "unpaid",
     createdAt: now,
     updatedAt: now,
   };
@@ -455,6 +501,9 @@ export const listMyAppointments = async (
   const filter: Filter<Appointment> = { patientUserId };
   if (query.status) filter.status = query.status;
   if (query.date) filter.date = query.date;
+  if (query.search) {
+    filter.notes = new RegExp(escapeRegExp(query.search), "i");
+  }
 
   const skip = (query.page - 1) * query.limit;
 
@@ -485,6 +534,17 @@ export const listDoctorAppointments = async (
   const filter: Filter<Appointment> = { doctorId };
   if (query.status) filter.status = query.status;
   if (query.date) filter.date = query.date;
+  if (query.search) {
+    const pattern = new RegExp(escapeRegExp(query.search), "i");
+    const patientUserIds = await resolvePatientUserIdsMatchingSearch(
+      db,
+      query.search,
+    );
+    filter.$or = [
+      { patientUserId: { $in: patientUserIds } },
+      { notes: pattern },
+    ];
+  }
 
   const skip = (query.page - 1) * query.limit;
 

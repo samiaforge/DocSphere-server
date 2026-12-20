@@ -83,6 +83,12 @@ export const createAppointment = async (req: Request, res: Response) => {
       return sendError(res, 401, "Authentication required.");
     }
 
+    // Only patients (`user` role) may book. Operators (doctors) and admins are
+    // rejected even if the route-level guard is ever bypassed.
+    if (user.role !== "user") {
+      return sendError(res, 403, "Only patients can book appointments.");
+    }
+
     const parsed = parseAppointmentCreatePayload(req.body);
     if (!parsed.ok) {
       return sendError(res, 400, "Invalid appointment payload.", parsed.errors);

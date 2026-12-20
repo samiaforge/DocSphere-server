@@ -18,6 +18,7 @@ export interface AppointmentListQuery {
   limit: number;
   status?: AppointmentStatus;
   date?: string;
+  search?: string;
 }
 
 export type OperatorAppointmentStatus = Extract<
@@ -47,9 +48,10 @@ export const appointmentStatusSchema = {
 } as const;
 
 export const appointmentListQuerySchema = {
-  allowedFields: ["page", "limit", "status", "date"] as const,
+  allowedFields: ["page", "limit", "status", "date", "search"] as const,
   defaults: { page: 1, limit: 10 },
   maxLimit: 50,
+  maxSearchLength: 120,
 } as const;
 
 type UnknownRecord = Record<string, unknown>;
@@ -215,6 +217,23 @@ export const parseAppointmentListQuery = (
   );
   const date = parseDateField(source.date, "date", errors);
 
+  let search: string | undefined;
+  if (source.search !== undefined && source.search !== "") {
+    const raw = asSingle(source.search);
+    if (typeof raw !== "string") {
+      errors.push("Field 'search' must be a string.");
+    } else {
+      const trimmed = raw.trim();
+      if (trimmed.length > appointmentListQuerySchema.maxSearchLength) {
+        errors.push(
+          `Field 'search' must be at most ${appointmentListQuerySchema.maxSearchLength} characters.`,
+        );
+      } else if (trimmed.length > 0) {
+        search = trimmed;
+      }
+    }
+  }
+
   let status: AppointmentStatus | undefined;
   if (source.status !== undefined && source.status !== "") {
     const raw = asSingle(source.status);
@@ -235,6 +254,7 @@ export const parseAppointmentListQuery = (
   const data: AppointmentListQuery = { page, limit };
   if (status) data.status = status;
   if (date) data.date = date;
+  if (search) data.search = search;
   return { ok: true, data };
 };
 
