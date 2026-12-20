@@ -6,6 +6,8 @@ import {
 } from "../../middleware/auth.middleware.js";
 import {
   createDoctorProfile,
+  getMyDoctorProfile,
+  getPublicDoctorById,
   listPublicDoctors,
   updateMyDoctorProfile,
 } from "./doctor.controller.js";
@@ -24,11 +26,21 @@ doctorRouter.post(
   authorizeRoles("user", "operator", "admin"),
   createDoctorProfile,
 );
+// Authenticated owner profile (same authorization as the PATCH below).
+doctorRouter.get(
+  "/me",
+  authenticate,
+  authorizeRoles("user", "operator", "admin"),
+  getMyDoctorProfile,
+);
 doctorRouter.patch(
   "/me",
   authenticate,
   authorizeRoles("user", "operator", "admin"),
   updateMyDoctorProfile,
 );
+
+// Public doctor details. Registered after "/me" so the static route wins.
+doctorRouter.get("/:id", getPublicDoctorById);
 
 export default doctorRouter;

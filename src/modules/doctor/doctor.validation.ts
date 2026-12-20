@@ -1,7 +1,9 @@
+import { ObjectId } from "mongodb";
 import type {
   DoctorDepartment,
   DoctorProfileCreateInput,
 } from "./doctor.interface.ts";
+import { isSafeProfileImageReference } from "../../utils/image-url.js";
 
 export type ValidationResult<T> =
   | { ok: true; data: T }
@@ -102,17 +104,6 @@ const hasOnlyAllowedFields = (
       errors.push(`Field '${key}' is not allowed.`);
     }
   }
-};
-
-const isSafePublicImagePath = (value: string): boolean => {
-  // Root-relative public asset path only (e.g. /doctors/jane-doe.jpg).
-  if (!value.startsWith("/") || value.startsWith("//")) return false;
-  if (value.includes("\\") || value.includes("://") || value.includes("\0")) {
-    return false;
-  }
-  if (value.includes("..")) return false;
-  if (!/^\/[A-Za-z0-9/_\-.]+$/.test(value)) return false;
-  return /\.(png|jpg|jpeg|webp|avif|gif|svg)$/i.test(value);
 };
 
 const parseDepartment = (
@@ -273,9 +264,9 @@ const parseProfileImagePath = (
     return undefined;
   }
   const value = raw.trim();
-  if (!isSafePublicImagePath(value)) {
+  if (!isSafeProfileImageReference(value)) {
     errors.push(
-      "Field 'profileImagePath' must be a safe root-relative public asset path (e.g. /doctors/name.jpg).",
+      "Field 'profileImagePath' must be a safe root-relative public asset path or an ImgBB image URL (e.g. /doctors/name.jpg or https://i.ibb.co/...).",
     );
     return undefined;
   }
@@ -431,6 +422,23 @@ export const doctorListQuerySchema = {
   },
   maxLimit: 50,
 } as const;
+
+/**
+ * Validates a doctor profile id from the request path. Requires the canonical
+ * 24-character hex form: `ObjectId.isValid` alone also accepts arbitrary
+ * 12-character strings, which are not real ObjectId representations.
+ */
+export const parseDoctorIdParam = (
+  input: unknown,
+): ValidationResult<ObjectId> => {
+  const raw = Array.isArray(input) ? input[0] : input;
+
+  if (typeof raw !== "string" || !/^[0-9a-fA-F]{24}$/.test(raw)) {
+    return { ok: false, errors: ["Field 'id' must be a valid MongoDB ObjectId."] };
+  }
+
+  return { ok: true, data: new ObjectId(raw) };
+};
 
 export const parseDoctorCreatePayload = (
   input: unknown,

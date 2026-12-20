@@ -1,6 +1,8 @@
 import app from "./app.js";
 import { connectToMongoDB } from "./config/db.js";
+import { ensureAppointmentIndexes } from "./modules/appointments/appointment.model.js";
 import { seedDepartments } from "./modules/department/department.seed.js";
+import { ensureSlotIndexes } from "./modules/slot/slot.model.js";
 
 const PORT = process.env.PORT || 5000;
 
@@ -13,6 +15,8 @@ async function startServer() {
     app.locals.db = database;
 
     await seedDepartments(database);
+    await ensureSlotIndexes(database);
+    await ensureAppointmentIndexes(database);
 
     app.listen(PORT, () => {
       console.log(`DocSphere server running on port ${PORT}`);

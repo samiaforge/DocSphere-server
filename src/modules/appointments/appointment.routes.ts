@@ -1,0 +1,56 @@
+import { Router } from "express";
+import {
+  authenticate,
+  authorizeRoles,
+} from "../../middleware/auth.middleware.js";
+import {
+  cancelMyAppointment,
+  createAppointment,
+  listDoctorAppointments,
+  listMyAppointments,
+  updateAppointmentStatus,
+} from "./appointment.controller.js";
+
+export const appointmentRouter = Router();
+
+// Patient booking.
+appointmentRouter.post(
+  "/",
+  authenticate,
+  authorizeRoles("user"),
+  createAppointment,
+);
+
+// Patient's own appointments.
+appointmentRouter.get(
+  "/me",
+  authenticate,
+  authorizeRoles("user"),
+  listMyAppointments,
+);
+
+// Operator patient queue.
+appointmentRouter.get(
+  "/doctor",
+  authenticate,
+  authorizeRoles("operator"),
+  listDoctorAppointments,
+);
+
+// Operator progresses an appointment: pending -> confirmed -> in-progress -> completed.
+appointmentRouter.patch(
+  "/:id/status",
+  authenticate,
+  authorizeRoles("operator"),
+  updateAppointmentStatus,
+);
+
+// Patient cancels a pending appointment.
+appointmentRouter.patch(
+  "/:id/cancel",
+  authenticate,
+  authorizeRoles("user"),
+  cancelMyAppointment,
+);
+
+export default appointmentRouter;

@@ -57,7 +57,7 @@ export interface PublicDoctorListResult {
 const BETTER_AUTH_USER_COLLECTION = "user" as const;
 
 type BetterAuthUserNameRecord = {
-  _id: ObjectId;
+  _id: ObjectId | string;
   name?: unknown;
 };
 
@@ -140,10 +140,18 @@ const resolveDoctorNamesByUserIds = async (
     return nameByUserId;
   }
 
+  // The MongoDB adapter normally stores user ids as ObjectIds, but imported or
+  // older Better Auth data can keep the 24-char hex string form. Match both so
+  // the linked doctor name is resolved either way.
+  const idMatchers: Array<ObjectId | string> = uniqueIds.flatMap((id) => [
+    id,
+    id.toHexString(),
+  ]);
+
   const users = await db
     .collection<BetterAuthUserNameRecord>(BETTER_AUTH_USER_COLLECTION)
     .find(
-      { _id: { $in: uniqueIds } },
+      { _id: { $in: idMatchers } },
       { projection: { _id: 1, name: 1 } },
     )
     .toArray();
@@ -263,6 +271,20 @@ export const createDoctorProfile = async (
   } catch (error) {
     return handleDuplicateKeyError(error);
   }
+};
+
+export const getMyDoctorProfile = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+): Promise<DoctorProfile> => {
+  const userId = toObjectId(authenticatedUserId, "authenticated user id");
+  const profile = await getDoctorProfileCollection(db).findOne({ userId });
+
+  if (!profile) {
+    throw new DoctorServiceError(404, "NOT_FOUND", "Doctor profile not found.");
+  }
+
+  return profile;
 };
 
 export const updateMyDoctorProfile = async (
@@ -461,5 +483,50 @@ export const listPublicDoctors = async (
       hasNextPage: query.page < totalPages,
       hasPrevPage: query.page > 1 && totalPages > 0,
     },
+  };
+};
+
+/**
+ * Public doctor details for the Doctor Details Page.
+ *
+ * Only approved, active and profile-completed profiles are publicly visible;
+ * pending, rejected, suspended or incomplete profiles return the same 404 as a
+ * missing id so their existence is never disclosed. The projection reuses the
+ * public listing shape, which excludes the linked user id, license number,
+ * license document and admin review metadata.
+ */
+export const getPublicDoctorById = async (
+  db: Db,
+  doctorId: ObjectId,
+): Promise<DoctorPublicListItem> => {
+  const doc = await getDoctorProfileCollection(db).findOne(
+    {
+      _id: doctorId,
+      applicationStatus: "approved",
+      accountStatus: "active",
+      profileCompleted: true,
+    },
+    { projection: PUBLIC_DOCTOR_LIST_PROJECTION },
+  );
+
+  if (!doc) {
+    throw new DoctorServiceError(404, "NOT_FOUND", "Doctor not found.");
+  }
+
+  const doctor = doc as unknown as DoctorPublicProfile & {
+    userId?: ObjectId;
+  };
+  const { userId, ...publicProfile } = doctor;
+  const nameByUserId = await resolveDoctorNamesByUserIds(
+    db,
+    userId instanceof ObjectId ? [userId] : [],
+  );
+
+  return {
+    ...publicProfile,
+    name:
+      userId instanceof ObjectId
+        ? (nameByUserId.get(userId.toString()) ?? null)
+        : null,
   };
 };

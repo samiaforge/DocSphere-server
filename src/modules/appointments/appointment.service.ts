@@ -1,0 +1,638 @@
+import { ObjectId, type Db, type Filter, type WithId } from "mongodb";
+import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
+import { getSlotCollection } from "../slot/slot.model.ts";
+import {
+  ACTIVE_APPOINTMENT_STATUSES,
+  type Appointment,
+  type AppointmentDoctorSummary,
+  type AppointmentPatientSummary,
+  type AppointmentStatus,
+  type AppointmentView,
+} from "./appointment.interface.ts";
+import { getAppointmentCollection } from "./appointment.model.ts";
+import type {
+  AppointmentCreatePayload,
+  AppointmentListQuery,
+  AppointmentStatusPayload,
+} from "./appointment.validation.ts";
+
+export type AppointmentServiceErrorCode =
+  | "VALIDATION_ERROR"
+  | "NOT_FOUND"
+  | "CONFLICT"
+  | "FORBIDDEN"
+  | "INTERNAL_ERROR";
+
+export class AppointmentServiceError extends Error {
+  statusCode: number;
+  code: AppointmentServiceErrorCode;
+  details?: unknown;
+
+  constructor(
+    statusCode: number,
+    code: AppointmentServiceErrorCode,
+    message: string,
+    details?: unknown,
+  ) {
+    super(message);
+    this.name = "AppointmentServiceError";
+    this.statusCode = statusCode;
+    this.code = code;
+    this.details = details;
+  }
+}
+
+export interface AppointmentListMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+}
+
+export interface AppointmentListResult {
+  data: AppointmentView[];
+  meta: AppointmentListMeta;
+}
+
+const BETTER_AUTH_USER_COLLECTION = "user" as const;
+
+type BetterAuthUserRecord = {
+  _id: ObjectId | string;
+  name?: unknown;
+  image?: unknown;
+};
+
+/**
+ * Operator-side status transitions. Payment integration will later own the
+ * `pending -> confirmed` step; until then the treating doctor confirms a
+ * booking from the patient queue.
+ */
+const OPERATOR_STATUS_TRANSITIONS: Record<
+  AppointmentStatus,
+  AppointmentStatus[]
+> = {
+  pending: ["confirmed"],
+  confirmed: ["in-progress"],
+  "in-progress": ["completed"],
+  completed: [],
+  cancelled: [],
+};
+
+const buildMeta = (
+  page: number,
+  limit: number,
+  total: number,
+): AppointmentListMeta => {
+  const totalPages = total === 0 ? 0 : Math.ceil(total / limit);
+  return {
+    page,
+    limit,
+    total,
+    totalPages,
+    hasNextPage: page < totalPages,
+    hasPrevPage: page > 1 && totalPages > 0,
+  };
+};
+
+const toObjectId = (
+  value: string | ObjectId,
+  fieldName: string,
+): ObjectId => {
+  if (value instanceof ObjectId) return value;
+  if (typeof value === "string" && /^[0-9a-fA-F]{24}$/.test(value)) {
+    return new ObjectId(value);
+  }
+  throw new AppointmentServiceError(
+    400,
+    "VALIDATION_ERROR",
+    `Invalid ${fieldName}.`,
+  );
+};
+
+const toNullableString = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : null;
+};
+
+const isMongoDuplicateKeyError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  (error as { code?: unknown }).code === 11000;
+
+/**
+ * Derives the operator's doctor profile id from the authenticated session.
+ */
+const resolveOperatorDoctorId = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+): Promise<ObjectId> => {
+  const userId = toObjectId(authenticatedUserId, "authenticated user id");
+
+  const doctor = await getDoctorProfileCollection(db).findOne(
+    { userId },
+    {
+      projection: {
+        _id: 1,
+        applicationStatus: 1,
+        accountStatus: 1,
+      },
+    },
+  );
+
+  if (!doctor) {
+    throw new AppointmentServiceError(
+      404,
+      "NOT_FOUND",
+      "Doctor profile not found.",
+    );
+  }
+
+  if (doctor.applicationStatus !== "approved" || doctor.accountStatus !== "active") {
+    throw new AppointmentServiceError(
+      403,
+      "FORBIDDEN",
+      "Only approved, active doctor accounts can manage appointments.",
+    );
+  }
+
+  return doctor._id;
+};
+
+const resolveUserNamesByUserIds = async (
+  db: Db,
+  userIds: ObjectId[],
+): Promise<Map<string, string | null>> => {
+  const uniqueIds = Array.from(
+    new Map(userIds.map((id) => [id.toString(), id])).values(),
+  );
+  const nameByUserId = new Map<string, string | null>();
+
+  if (uniqueIds.length === 0) return nameByUserId;
+
+  // Better Auth may store the same id as an ObjectId or a 24-char hex string.
+  const idMatchers: Array<ObjectId | string> = uniqueIds.flatMap((id) => [
+    id,
+    id.toHexString(),
+  ]);
+
+  const users = await db
+    .collection<BetterAuthUserRecord>(BETTER_AUTH_USER_COLLECTION)
+    .find({ _id: { $in: idMatchers } }, { projection: { _id: 1, name: 1 } })
+    .toArray();
+
+  for (const user of users) {
+    nameByUserId.set(user._id.toString(), toNullableString(user.name));
+  }
+
+  for (const id of uniqueIds) {
+    const key = id.toString();
+    if (!nameByUserId.has(key)) nameByUserId.set(key, null);
+  }
+
+  return nameByUserId;
+};
+
+const resolvePatientSummaries = async (
+  db: Db,
+  patientUserIds: ObjectId[],
+): Promise<Map<string, AppointmentPatientSummary>> => {
+  const uniqueIds = Array.from(
+    new Map(patientUserIds.map((id) => [id.toString(), id])).values(),
+  );
+  const summaryById = new Map<string, AppointmentPatientSummary>();
+
+  if (uniqueIds.length === 0) return summaryById;
+
+  const idMatchers: Array<ObjectId | string> = uniqueIds.flatMap((id) => [
+    id,
+    id.toHexString(),
+  ]);
+
+  const users = await db
+    .collection<BetterAuthUserRecord>(BETTER_AUTH_USER_COLLECTION)
+    .find(
+      { _id: { $in: idMatchers } },
+      { projection: { _id: 1, name: 1, image: 1 } },
+    )
+    .toArray();
+
+  for (const user of users) {
+    summaryById.set(user._id.toString(), {
+      name: toNullableString(user.name),
+      profileImage: toNullableString(user.image),
+    });
+  }
+
+  for (const id of uniqueIds) {
+    const key = id.toString();
+    if (!summaryById.has(key)) {
+      summaryById.set(key, { name: null, profileImage: null });
+    }
+  }
+
+  return summaryById;
+};
+
+const resolveDoctorSummaries = async (
+  db: Db,
+  doctorIds: ObjectId[],
+): Promise<Map<string, AppointmentDoctorSummary>> => {
+  const uniqueIds = Array.from(
+    new Map(doctorIds.map((id) => [id.toString(), id])).values(),
+  );
+  const summaryById = new Map<string, AppointmentDoctorSummary>();
+
+  if (uniqueIds.length === 0) return summaryById;
+
+  const doctors = await getDoctorProfileCollection(db)
+    .find(
+      { _id: { $in: uniqueIds } },
+      {
+        projection: {
+          _id: 1,
+          userId: 1,
+          specialtyTitle: 1,
+          department: 1,
+          profileImagePath: 1,
+          city: 1,
+          clinicAffiliation: 1,
+        },
+      },
+    )
+    .toArray();
+
+  const nameByUserId = await resolveUserNamesByUserIds(
+    db,
+    doctors.map((doctor) => doctor.userId),
+  );
+
+  for (const doctor of doctors) {
+    summaryById.set(doctor._id.toString(), {
+      _id: doctor._id,
+      name: nameByUserId.get(doctor.userId.toString()) ?? null,
+      specialtyTitle: doctor.specialtyTitle,
+      department: doctor.department,
+      profileImagePath: toNullableString(doctor.profileImagePath),
+      city: doctor.city,
+      clinicAffiliation: toNullableString(doctor.clinicAffiliation),
+    });
+  }
+
+  return summaryById;
+};
+
+const toAppointmentView = (
+  appointment: WithId<Appointment>,
+  doctor: AppointmentDoctorSummary | null,
+  patient?: AppointmentPatientSummary,
+): AppointmentView => {
+  const { _id, ...rest } = appointment;
+  const view: AppointmentView = { _id, ...rest, doctor };
+  if (patient) view.patient = patient;
+  return view;
+};
+
+const buildAppointmentViews = async (
+  db: Db,
+  appointments: Array<WithId<Appointment>>,
+  options: { includePatient?: boolean } = {},
+): Promise<AppointmentView[]> => {
+  const doctorById = await resolveDoctorSummaries(
+    db,
+    appointments.map((appointment) => appointment.doctorId),
+  );
+  const patientById = options.includePatient
+    ? await resolvePatientSummaries(
+        db,
+        appointments.map((appointment) => appointment.patientUserId),
+      )
+    : new Map<string, AppointmentPatientSummary>();
+
+  return appointments.map((appointment) =>
+    toAppointmentView(
+      appointment,
+      doctorById.get(appointment.doctorId.toString()) ?? null,
+      options.includePatient
+        ? patientById.get(appointment.patientUserId.toString())
+        : undefined,
+    ),
+  );
+};
+
+/**
+ * Books a consultation slot for the authenticated patient.
+ *
+ * Double-booking is prevented in three layers:
+ * 1. The slot must still be `available`.
+ * 2. No active appointment (including `confirmed`) may exist for the same
+ *    doctor, date and overlapping time range.
+ * 3. The slot is reserved with an atomic conditional update before the
+ *    appointment is inserted, so concurrent requests cannot both win.
+ */
+export const createAppointment = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+  payload: AppointmentCreatePayload,
+): Promise<AppointmentView> => {
+  const patientUserId = toObjectId(
+    authenticatedUserId,
+    "authenticated user id",
+  );
+  const slots = getSlotCollection(db);
+  const appointments = getAppointmentCollection(db);
+
+  const slot = await slots.findOne({ _id: payload.slotId });
+  if (!slot) {
+    throw new AppointmentServiceError(404, "NOT_FOUND", "Slot not found.");
+  }
+
+  if (slot.status !== "available") {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "This slot is no longer available for booking.",
+    );
+  }
+
+  // Explicit double-booking guard: same doctor, date and overlapping time
+  // slot with an active status (Confirmed is always included).
+  const conflictingAppointment = await appointments.findOne(
+    {
+      doctorId: slot.doctorId,
+      date: slot.date,
+      status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
+      startTime: { $lt: slot.endTime },
+      endTime: { $gt: slot.startTime },
+    },
+    { projection: { _id: 1 } },
+  );
+
+  if (conflictingAppointment) {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "This time slot has already been booked.",
+    );
+  }
+
+  const now = new Date();
+
+  const reservedSlot = await slots.findOneAndUpdate(
+    { _id: slot._id, status: "available" },
+    { $set: { status: "booked", updatedAt: now } },
+    { returnDocument: "after" },
+  );
+
+  if (!reservedSlot) {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "This slot is no longer available for booking.",
+    );
+  }
+
+  const doc: Omit<Appointment, "_id"> = {
+    patientUserId,
+    doctorId: slot.doctorId,
+    slotId: slot._id,
+    date: slot.date,
+    startTime: slot.startTime,
+    endTime: slot.endTime,
+    mode: slot.mode,
+    consultationFeeBDT: slot.consultationFeeBDT,
+    status: "pending",
+    createdAt: now,
+    updatedAt: now,
+  };
+  if (slot.clinicAffiliation !== undefined) {
+    doc.clinicAffiliation = slot.clinicAffiliation;
+  }
+  if (payload.notes !== undefined) {
+    doc.notes = payload.notes;
+  }
+
+  try {
+    const result = await appointments.insertOne(doc as Appointment);
+    const appointment: WithId<Appointment> = {
+      _id: result.insertedId,
+      ...doc,
+    };
+    const [view] = await buildAppointmentViews(db, [appointment]);
+    return view;
+  } catch (error) {
+    // Release the reservation so the slot stays bookable after a failed write.
+    await slots.updateOne(
+      { _id: slot._id, status: "booked" },
+      { $set: { status: "available", updatedAt: new Date() } },
+    );
+
+    if (isMongoDuplicateKeyError(error)) {
+      throw new AppointmentServiceError(
+        409,
+        "CONFLICT",
+        "This time slot has already been booked.",
+      );
+    }
+    throw error;
+  }
+};
+
+export const listMyAppointments = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+  query: AppointmentListQuery,
+): Promise<AppointmentListResult> => {
+  const patientUserId = toObjectId(
+    authenticatedUserId,
+    "authenticated user id",
+  );
+  const collection = getAppointmentCollection(db);
+
+  const filter: Filter<Appointment> = { patientUserId };
+  if (query.status) filter.status = query.status;
+  if (query.date) filter.date = query.date;
+
+  const skip = (query.page - 1) * query.limit;
+
+  const [total, appointments] = await Promise.all([
+    collection.countDocuments(filter),
+    collection
+      .find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(skip)
+      .limit(query.limit)
+      .toArray(),
+  ]);
+
+  return {
+    data: await buildAppointmentViews(db, appointments),
+    meta: buildMeta(query.page, query.limit, total),
+  };
+};
+
+export const listDoctorAppointments = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+  query: AppointmentListQuery,
+): Promise<AppointmentListResult> => {
+  const doctorId = await resolveOperatorDoctorId(db, authenticatedUserId);
+  const collection = getAppointmentCollection(db);
+
+  const filter: Filter<Appointment> = { doctorId };
+  if (query.status) filter.status = query.status;
+  if (query.date) filter.date = query.date;
+
+  const skip = (query.page - 1) * query.limit;
+
+  const [total, appointments] = await Promise.all([
+    collection.countDocuments(filter),
+    collection
+      .find(filter)
+      .sort({ date: 1, startTime: 1, _id: 1 })
+      .skip(skip)
+      .limit(query.limit)
+      .toArray(),
+  ]);
+
+  return {
+    data: await buildAppointmentViews(db, appointments, {
+      includePatient: true,
+    }),
+    meta: buildMeta(query.page, query.limit, total),
+  };
+};
+
+export const updateAppointmentStatus = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+  appointmentId: ObjectId,
+  payload: AppointmentStatusPayload,
+): Promise<AppointmentView> => {
+  const doctorId = await resolveOperatorDoctorId(db, authenticatedUserId);
+  const collection = getAppointmentCollection(db);
+
+  const appointment = await collection.findOne({
+    _id: appointmentId,
+    doctorId,
+  });
+  if (!appointment) {
+    throw new AppointmentServiceError(
+      404,
+      "NOT_FOUND",
+      "Appointment not found.",
+    );
+  }
+
+  const allowedNextStatuses = OPERATOR_STATUS_TRANSITIONS[appointment.status];
+  if (!allowedNextStatuses.includes(payload.status)) {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      `Cannot change appointment status from '${appointment.status}' to '${payload.status}'.`,
+    );
+  }
+
+  try {
+    const updated = await collection.findOneAndUpdate(
+      { _id: appointmentId, doctorId, status: appointment.status },
+      { $set: { status: payload.status, updatedAt: new Date() } },
+      { returnDocument: "after" },
+    );
+
+    if (!updated) {
+      throw new AppointmentServiceError(
+        409,
+        "CONFLICT",
+        "Appointment status was changed by another request. Please refresh and try again.",
+      );
+    }
+
+    const [view] = await buildAppointmentViews(db, [updated], {
+      includePatient: true,
+    });
+    return view;
+  } catch (error) {
+    if (isMongoDuplicateKeyError(error)) {
+      throw new AppointmentServiceError(
+        409,
+        "CONFLICT",
+        "This time slot has already been booked.",
+      );
+    }
+    throw error;
+  }
+};
+
+/**
+ * Cancels a pending appointment owned by the authenticated patient and
+ * releases its slot for other patients.
+ */
+export const cancelMyAppointment = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+  appointmentId: ObjectId,
+): Promise<AppointmentView> => {
+  const patientUserId = toObjectId(
+    authenticatedUserId,
+    "authenticated user id",
+  );
+  const collection = getAppointmentCollection(db);
+
+  const appointment = await collection.findOne({
+    _id: appointmentId,
+    patientUserId,
+  });
+  if (!appointment) {
+    throw new AppointmentServiceError(
+      404,
+      "NOT_FOUND",
+      "Appointment not found.",
+    );
+  }
+
+  if (appointment.status !== "pending") {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "Only pending appointments can be cancelled.",
+    );
+  }
+
+  const cancelled = await collection.findOneAndUpdate(
+    { _id: appointmentId, patientUserId, status: "pending" },
+    { $set: { status: "cancelled", updatedAt: new Date() } },
+    { returnDocument: "after" },
+  );
+
+  if (!cancelled) {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "Only pending appointments can be cancelled.",
+    );
+  }
+
+  // Release the slot unless another active appointment still holds it.
+  const otherActiveAppointment = await collection.findOne(
+    {
+      slotId: appointment.slotId,
+      _id: { $ne: appointmentId },
+      status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
+    },
+    { projection: { _id: 1 } },
+  );
+
+  if (!otherActiveAppointment) {
+    await getSlotCollection(db).updateOne(
+      { _id: appointment.slotId, status: "booked" },
+      { $set: { status: "available", updatedAt: new Date() } },
+    );
+  }
+
+  const [view] = await buildAppointmentViews(db, [cancelled]);
+  return view;
+};

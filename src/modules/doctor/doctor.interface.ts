@@ -31,8 +31,8 @@ export interface DoctorAdminReview {
  * Design notes:
  * - `userId` links to an existing Better Auth user document `_id` (Better Auth owns auth/roles).
  * - This module stores doctor domain/profile data only (no duplicate auth user model).
- * - `profileImagePath` stores a Next.js-public-compatible path/reference (e.g. "/doctors/name.jpg"),
- *   not binary image data.
+ * - `profileImagePath` stores a public image reference (e.g. "/doctors/name.jpg"
+ *   or an ImgBB URL such as "https://i.ibb.co/..."), not binary image data.
  * - `licenseDocumentRef` stores an existing document storage reference/path, not file bytes.
  */
 export interface DoctorProfile {

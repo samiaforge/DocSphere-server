@@ -1,13 +1,17 @@
 ﻿import type { Request, Response } from "express";
 import type { UserRole } from "../../types/auth.ts";
+import type { DoctorProfile } from "./doctor.interface.ts";
 import {
   createDoctorProfile as createDoctorProfileService,
   DoctorServiceError,
+  getMyDoctorProfile as getMyDoctorProfileService,
+  getPublicDoctorById as getPublicDoctorByIdService,
   listPublicDoctors as listPublicDoctorsService,
   updateMyDoctorProfile as updateMyDoctorProfileService,
 } from "./doctor.service.ts";
 import {
   parseDoctorCreatePayload,
+  parseDoctorIdParam,
   parseDoctorListQuery,
   parseDoctorUpdatePayload,
 } from "./doctor.validation.ts";
@@ -94,6 +98,35 @@ const toSafeDoctorProfileResponse = (profile: {
   };
 };
 
+/**
+ * Owner-facing profile view. Unlike the public projection it includes the
+ * doctor's own license number (editable through PATCH /me) and admin review
+ * metadata (read-only). Protected lifecycle fields are returned only so the
+ * profile page can display them as read-only status.
+ */
+const toMyDoctorProfileResponse = (profile: DoctorProfile) => {
+  return {
+    _id: profile._id,
+    department: profile.department,
+    specialtyTitle: profile.specialtyTitle,
+    qualifications: profile.qualifications,
+    yearsOfExperience: profile.yearsOfExperience,
+    professionalDescription: profile.professionalDescription,
+    consultationFeeBDT: profile.consultationFeeBDT,
+    medicalLicenseNumber: profile.medicalLicenseNumber,
+    profileImagePath: profile.profileImagePath,
+    city: profile.city,
+    clinicAffiliation: profile.clinicAffiliation,
+    profileCompleted: profile.profileCompleted,
+    applicationStatus: profile.applicationStatus,
+    isVerifiedBadge: profile.isVerifiedBadge,
+    accountStatus: profile.accountStatus,
+    adminReview: profile.adminReview ?? null,
+    createdAt: profile.createdAt,
+    updatedAt: profile.updatedAt,
+  };
+};
+
 const getDb = (req: Request) => {
   const db = (req.app.locals as { db?: unknown }).db;
   if (!db || typeof (db as { collection?: unknown }).collection !== "function") {
@@ -140,6 +173,30 @@ export const createDoctorProfile = async (req: Request, res: Response) => {
       201,
       "Doctor profile created successfully.",
       toSafeDoctorProfileResponse(profile),
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const getMyDoctorProfile = async (req: Request, res: Response) => {
+  try {
+    const authenticatedUser = getAuthenticatedUser(req);
+    if (!authenticatedUser) {
+      return sendError(res, 401, "Authentication required.");
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const profile = await getMyDoctorProfileService(db, authenticatedUser.id);
+    return sendSuccess(
+      res,
+      200,
+      "Doctor profile fetched successfully.",
+      toMyDoctorProfileResponse(profile),
     );
   } catch (error) {
     return handleControllerError(res, error);
@@ -194,6 +251,25 @@ export const listPublicDoctors = async (req: Request, res: Response) => {
 
     const result = await listPublicDoctorsService(db, parsed.data);
     return sendSuccess(res, 200, "Doctors fetched successfully.", result.data, result.meta);
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const getPublicDoctorById = async (req: Request, res: Response) => {
+  try {
+    const parsed = parseDoctorIdParam(req.params.id);
+    if (!parsed.ok) {
+      return sendError(res, 400, "Invalid doctor id.", parsed.errors);
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const doctor = await getPublicDoctorByIdService(db, parsed.data);
+    return sendSuccess(res, 200, "Doctor fetched successfully.", doctor);
   } catch (error) {
     return handleControllerError(res, error);
   }

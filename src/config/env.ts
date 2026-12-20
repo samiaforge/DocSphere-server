@@ -19,3 +19,12 @@ export const getGeminiKey = () => {
 export const env = {
     mongo_user: process.env.DB_USER
 }
+
+/**
+ * Server-side ImgBB credentials. This key must never be exposed to the
+ * browser (no NEXT_PUBLIC_ prefix) or returned in an API response.
+ */
+export const getImgbbApiKey = (): string | null => {
+    const value = getEnvValue('IMGBB_API_KEY')?.trim();
+    return value ? value : null;
+}
