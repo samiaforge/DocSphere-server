@@ -4,13 +4,17 @@ import {
   approveDoctorApplication as approveDoctorApplicationService,
   getDoctorApplicationById as getDoctorApplicationByIdService,
   listPendingDoctorApplications as listPendingDoctorApplicationsService,
+  reactivateDoctor as reactivateDoctorService,
   rejectDoctorApplication as rejectDoctorApplicationService,
+  suspendDoctor as suspendDoctorService,
+  updateDoctorVerificationBadge as updateDoctorVerificationBadgeService,
 } from "./admin.service.ts";
 import {
   parseAdminDoctorApprovePayload,
   parseAdminDoctorIdParam,
   parseAdminDoctorListQuery,
   parseAdminDoctorRejectPayload,
+  parseAdminDoctorVerificationPayload,
 } from "./admin.validation.ts";
 
 type ApiSuccess<T> = {
@@ -219,6 +223,95 @@ export const rejectDoctorApplication = async (
       res,
       200,
       "Doctor application rejected successfully.",
+      detail,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const suspendDoctor = async (req: Request, res: Response) => {
+  try {
+    const parsedId = parseAdminDoctorIdParam(req.params.id);
+    if (!parsedId.ok) {
+      return sendError(res, 400, "Invalid doctor id.", parsedId.errors);
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const detail = await suspendDoctorService(db, parsedId.data);
+    return sendSuccess(
+      res,
+      200,
+      "Doctor account suspended successfully.",
+      detail,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const reactivateDoctor = async (req: Request, res: Response) => {
+  try {
+    const parsedId = parseAdminDoctorIdParam(req.params.id);
+    if (!parsedId.ok) {
+      return sendError(res, 400, "Invalid doctor id.", parsedId.errors);
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const detail = await reactivateDoctorService(db, parsedId.data);
+    return sendSuccess(
+      res,
+      200,
+      "Doctor account reactivated successfully.",
+      detail,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const updateDoctorVerification = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const parsedId = parseAdminDoctorIdParam(req.params.id);
+    if (!parsedId.ok) {
+      return sendError(res, 400, "Invalid doctor id.", parsedId.errors);
+    }
+
+    const parsedBody = parseAdminDoctorVerificationPayload(req.body);
+    if (!parsedBody.ok) {
+      return sendError(
+        res,
+        400,
+        "Invalid doctor verification payload.",
+        parsedBody.errors,
+      );
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const detail = await updateDoctorVerificationBadgeService(
+      db,
+      parsedId.data,
+      parsedBody.data,
+    );
+    return sendSuccess(
+      res,
+      200,
+      "Doctor verification badge updated successfully.",
       detail,
     );
   } catch (error) {

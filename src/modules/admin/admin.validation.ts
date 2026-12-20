@@ -18,6 +18,10 @@ export interface AdminDoctorRejectPayload {
   reviewNote: string;
 }
 
+export interface AdminDoctorVerificationPayload {
+  isVerifiedBadge: boolean;
+}
+
 /**
  * Approval accepts only an optional review note. Identity and lifecycle
  * fields (userId, role, applicationStatus, adminReview, ...) are server-owned
@@ -35,6 +39,14 @@ export const adminDoctorApproveSchema = {
 export const adminDoctorRejectSchema = {
   allowedFields: ["reviewNote"] as const,
   maxReviewNoteLength: 500,
+} as const;
+
+/**
+ * Verification badge updates accept only the badge flag. Account lifecycle
+ * fields (accountStatus, applicationStatus, role, ...) remain server-owned.
+ */
+export const adminDoctorVerificationSchema = {
+  allowedFields: ["isVerifiedBadge"] as const,
 } as const;
 
 export const adminDoctorListQuerySchema = {
@@ -201,6 +213,38 @@ export const parseAdminDoctorRejectPayload = (
   }
 
   return { ok: true, data: { reviewNote } };
+};
+
+export const parseAdminDoctorVerificationPayload = (
+  input: unknown,
+): AdminValidationResult<AdminDoctorVerificationPayload> => {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ["Request body must be a JSON object."] };
+  }
+
+  const errors: string[] = [];
+  const allowedFields = new Set<string>(
+    adminDoctorVerificationSchema.allowedFields,
+  );
+
+  for (const key of Object.keys(input)) {
+    if (!allowedFields.has(key)) {
+      errors.push(`Field '${key}' is not allowed.`);
+    }
+  }
+
+  if (input.isVerifiedBadge === undefined) {
+    errors.push("Field 'isVerifiedBadge' is required.");
+  } else if (typeof input.isVerifiedBadge !== "boolean") {
+    errors.push("Field 'isVerifiedBadge' must be a boolean.");
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  return {
+    ok: true,
+    data: { isVerifiedBadge: input.isVerifiedBadge as boolean },
+  };
 };
 
 export const parseAdminDoctorListQuery = (

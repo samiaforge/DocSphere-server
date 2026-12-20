@@ -7,7 +7,10 @@ import {
   approveDoctorApplication,
   getDoctorApplicationById,
   listPendingDoctorApplications,
+  reactivateDoctor,
   rejectDoctorApplication,
+  suspendDoctor,
+  updateDoctorVerification,
 } from "./admin.controller.js";
 
 export const adminRouter = Router();
@@ -42,6 +45,30 @@ adminRouter.patch(
   authenticate,
   authorizeRoles("admin"),
   rejectDoctorApplication,
+);
+
+// Suspend an approved, active doctor account (admin only).
+adminRouter.patch(
+  "/doctors/:id/suspend",
+  authenticate,
+  authorizeRoles("admin"),
+  suspendDoctor,
+);
+
+// Reactivate an approved, inactive doctor account (admin only).
+adminRouter.patch(
+  "/doctors/:id/reactivate",
+  authenticate,
+  authorizeRoles("admin"),
+  reactivateDoctor,
+);
+
+// Toggle an approved doctor's verified badge (admin only).
+adminRouter.patch(
+  "/doctors/:id/verification",
+  authenticate,
+  authorizeRoles("admin"),
+  updateDoctorVerification,
 );
 
 export default adminRouter;

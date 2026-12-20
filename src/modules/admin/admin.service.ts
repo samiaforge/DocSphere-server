@@ -19,6 +19,7 @@ import type {
   AdminDoctorApprovePayload,
   AdminDoctorListQuery,
   AdminDoctorRejectPayload,
+  AdminDoctorVerificationPayload,
 } from "./admin.validation.ts";
 
 export type AdminServiceErrorCode =
@@ -532,6 +533,235 @@ export const approveDoctorApplication = async (
       500,
       "INTERNAL_ERROR",
       "Failed to update the doctor's account role. Approval was rolled back.",
+    );
+  }
+
+  return getDoctorApplicationById(db, doctorId);
+};
+
+/**
+ * Suspends an approved, active doctor account.
+ *
+ * Only the doctor profile's `accountStatus` and `updatedAt` are changed; the
+ * linked Better Auth user is intentionally left untouched (no role change or
+ * ban). The conditional update on `applicationStatus: "approved"` and
+ * `accountStatus: "active"` makes duplicate/concurrent suspensions safe
+ * without transactions.
+ */
+export const suspendDoctor = async (
+  db: Db,
+  doctorId: ObjectId,
+): Promise<AdminDoctorVerificationDetail> => {
+  const collection = getDoctorProfileCollection(db);
+
+  const profile = await collection.findOne({ _id: doctorId });
+  if (!profile) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Doctor application not found.",
+    );
+  }
+
+  if (profile.applicationStatus !== "approved") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "Only approved doctor accounts can be suspended.",
+    );
+  }
+
+  if (profile.accountStatus !== "active") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "Doctor account is already inactive.",
+    );
+  }
+
+  const suspendedAt = new Date();
+  const suspended = await collection.findOneAndUpdate(
+    {
+      _id: doctorId,
+      applicationStatus: "approved",
+      accountStatus: "active",
+    },
+    {
+      $set: {
+        accountStatus: "inactive",
+        updatedAt: suspendedAt,
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!suspended) {
+    // A concurrent request changed the document between the read and write.
+    const current = await collection.findOne(
+      { _id: doctorId },
+      { projection: { applicationStatus: 1, accountStatus: 1 } },
+    );
+    if (!current) {
+      throw new AdminServiceError(
+        404,
+        "NOT_FOUND",
+        "Doctor application not found.",
+      );
+    }
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      current.accountStatus !== "active"
+        ? "Doctor account is already inactive."
+        : "Only approved doctor accounts can be suspended.",
+    );
+  }
+
+  return getDoctorApplicationById(db, doctorId);
+};
+
+/**
+ * Reactivates an approved, inactive doctor account.
+ *
+ * Only the doctor profile's `accountStatus` and `updatedAt` are changed; the
+ * linked Better Auth user is intentionally left untouched (no role change or
+ * unban). The conditional update on `applicationStatus: "approved"` and
+ * `accountStatus: "inactive"` makes duplicate/concurrent reactivations safe
+ * without transactions.
+ */
+export const reactivateDoctor = async (
+  db: Db,
+  doctorId: ObjectId,
+): Promise<AdminDoctorVerificationDetail> => {
+  const collection = getDoctorProfileCollection(db);
+
+  const profile = await collection.findOne({ _id: doctorId });
+  if (!profile) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Doctor application not found.",
+    );
+  }
+
+  if (profile.applicationStatus !== "approved") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "Only approved doctor accounts can be reactivated.",
+    );
+  }
+
+  if (profile.accountStatus !== "inactive") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "Doctor account is already active.",
+    );
+  }
+
+  const reactivatedAt = new Date();
+  const reactivated = await collection.findOneAndUpdate(
+    {
+      _id: doctorId,
+      applicationStatus: "approved",
+      accountStatus: "inactive",
+    },
+    {
+      $set: {
+        accountStatus: "active",
+        updatedAt: reactivatedAt,
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!reactivated) {
+    // A concurrent request changed the document between the read and write.
+    const current = await collection.findOne(
+      { _id: doctorId },
+      { projection: { applicationStatus: 1, accountStatus: 1 } },
+    );
+    if (!current) {
+      throw new AdminServiceError(
+        404,
+        "NOT_FOUND",
+        "Doctor application not found.",
+      );
+    }
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      current.accountStatus !== "inactive"
+        ? "Doctor account is already active."
+        : "Only approved doctor accounts can be reactivated.",
+    );
+  }
+
+  return getDoctorApplicationById(db, doctorId);
+};
+
+/**
+ * Updates an approved doctor's verified badge.
+ *
+ * Only `isVerifiedBadge` and `updatedAt` are changed on the doctor profile;
+ * account/application status and the linked Better Auth user are untouched.
+ * The conditional update on `applicationStatus: "approved"` prevents a badge
+ * change if the application stops being approved concurrently.
+ */
+export const updateDoctorVerificationBadge = async (
+  db: Db,
+  doctorId: ObjectId,
+  payload: AdminDoctorVerificationPayload,
+): Promise<AdminDoctorVerificationDetail> => {
+  const collection = getDoctorProfileCollection(db);
+
+  const profile = await collection.findOne({ _id: doctorId });
+  if (!profile) {
+    throw new AdminServiceError(
+      404,
+      "NOT_FOUND",
+      "Doctor application not found.",
+    );
+  }
+
+  if (profile.applicationStatus !== "approved") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "Verification badge can only be changed for approved doctor applications.",
+    );
+  }
+
+  const updatedAt = new Date();
+  const updated = await collection.findOneAndUpdate(
+    { _id: doctorId, applicationStatus: "approved" },
+    {
+      $set: {
+        isVerifiedBadge: payload.isVerifiedBadge,
+        updatedAt,
+      },
+    },
+    { returnDocument: "after" },
+  );
+
+  if (!updated) {
+    // A concurrent request changed the document between the read and write.
+    const current = await collection.findOne(
+      { _id: doctorId },
+      { projection: { applicationStatus: 1 } },
+    );
+    if (!current) {
+      throw new AdminServiceError(
+        404,
+        "NOT_FOUND",
+        "Doctor application not found.",
+      );
+    }
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "Verification badge can only be changed for approved doctor applications.",
     );
   }
 
