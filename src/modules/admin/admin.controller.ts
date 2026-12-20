@@ -3,7 +3,7 @@ import {
   AdminServiceError,
   approveDoctorApplication as approveDoctorApplicationService,
   getDoctorApplicationById as getDoctorApplicationByIdService,
-  listPendingDoctorApplications as listPendingDoctorApplicationsService,
+  listDoctorApplications as listDoctorApplicationsService,
   reactivateDoctor as reactivateDoctorService,
   rejectDoctorApplication as rejectDoctorApplicationService,
   suspendDoctor as suspendDoctorService,
@@ -76,7 +76,7 @@ const handleControllerError = (res: Response, error: unknown) => {
   return sendError(res, 500, "Internal server error.");
 };
 
-export const listPendingDoctorApplications = async (
+export const listDoctorApplications = async (
   req: Request,
   res: Response,
 ) => {
@@ -96,11 +96,11 @@ export const listPendingDoctorApplications = async (
       return sendError(res, 500, "Internal server error.");
     }
 
-    const result = await listPendingDoctorApplicationsService(db, parsed.data);
+    const result = await listDoctorApplicationsService(db, parsed.data);
     return sendSuccess(
       res,
       200,
-      "Pending doctor applications fetched successfully.",
+      "Doctor applications fetched successfully.",
       result.data,
       result.meta,
     );

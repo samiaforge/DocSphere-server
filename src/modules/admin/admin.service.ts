@@ -15,6 +15,7 @@ import type {
   AdminDoctorVerificationListResult,
 } from "./admin.interface.ts";
 import { getBetterAuthUserCollection } from "./admin.model.ts";
+import type { BetterAuthUserRecord } from "./admin.model.ts";
 import type {
   AdminDoctorApprovePayload,
   AdminDoctorListQuery,
@@ -47,7 +48,7 @@ export class AdminServiceError extends Error {
   }
 }
 
-const PENDING_DOCTOR_PROJECTION = {
+const DOCTOR_LIST_PROJECTION = {
   userId: 1,
   department: 1,
   specialtyTitle: 1,
@@ -107,18 +108,46 @@ const roleTokens = (value: unknown): string[] => {
 };
 
 /**
+ * A Better Auth user id as it can appear in stored documents: doctor profiles
+ * keep it as an ObjectId, while the Better Auth `user` collection may hold the
+ * same id as an ObjectId or as its 24-char hex string.
+ */
+type LinkedUserId = ObjectId | string;
+
+/**
+ * Every BSON representation a linked Better Auth user id may have. Matching
+ * all of them keeps `doctor_profiles.userId` linked to `user._id` even when the
+ * two collections were written with different id representations.
+ */
+const linkedUserIdValues = (userId: LinkedUserId): LinkedUserId[] => {
+  if (userId instanceof ObjectId) {
+    return [userId, userId.toHexString()];
+  }
+
+  const value = userId.trim();
+  return /^[0-9a-fA-F]{24}$/.test(value)
+    ? [value, new ObjectId(value)]
+    : [value];
+};
+
+const linkedUserIdFilter = (
+  userId: LinkedUserId,
+): Filter<BetterAuthUserRecord> => ({
+  _id: { $in: linkedUserIdValues(userId) },
+});
+
+/**
  * Promotes the linked Better Auth account to `operator`, the role that grants
  * doctor capabilities. An existing `admin` role is never downgraded.
  */
 const promoteUserToOperator = async (
   db: Db,
-  userId: ObjectId,
+  userId: LinkedUserId,
 ): Promise<void> => {
   const users = getBetterAuthUserCollection(db);
-  const user = await users.findOne(
-    { _id: userId },
-    { projection: { _id: 1, role: 1 } },
-  );
+  const user = await users.findOne(linkedUserIdFilter(userId), {
+    projection: { _id: 1, role: 1 },
+  });
   if (!user) {
     throw new AdminServiceError(
       404,
@@ -130,25 +159,27 @@ const promoteUserToOperator = async (
   // Never downgrade an admin (including comma-separated/array role values).
   if (roleTokens(user.role).includes("admin")) return;
 
-  const result = await users.updateOne(
-    { _id: userId, role: { $ne: "admin" } },
+  await users.updateOne(
+    { ...linkedUserIdFilter(userId), role: { $ne: "admin" } },
     { $set: { role: "operator" } },
   );
-  if (result.matchedCount === 1) return;
 
-  // The role changed concurrently; only treat an admin role as acceptable.
-  const current = await users.findOne(
-    { _id: userId },
-    { projection: { _id: 1, role: 1 } },
-  );
-  if (!current) {
+  // Confirm the write is visible before reporting success. An update can match
+  // while a concurrent write keeps the old role, and an approved application
+  // must never be left without a promoted account.
+  const promoted = await users.findOne(linkedUserIdFilter(userId), {
+    projection: { _id: 1, role: 1 },
+  });
+  if (!promoted) {
     throw new AdminServiceError(
       404,
       "NOT_FOUND",
       "Linked user account not found.",
     );
   }
-  if (roleTokens(current.role).includes("admin")) return;
+
+  const roles = roleTokens(promoted.role);
+  if (roles.includes("operator") || roles.includes("admin")) return;
 
   throw new AdminServiceError(
     500,
@@ -200,7 +231,7 @@ type JoinedUser = {
 
 const resolveUsersByIds = async (
   db: Db,
-  userIds: ObjectId[],
+  userIds: LinkedUserId[],
 ): Promise<Map<string, JoinedUser>> => {
   const uniqueIds = Array.from(
     new Map(userIds.map((id) => [id.toString(), id])).values(),
@@ -211,7 +242,7 @@ const resolveUsersByIds = async (
 
   const users = await getBetterAuthUserCollection(db)
     .find(
-      { _id: { $in: uniqueIds } },
+      { _id: { $in: uniqueIds.flatMap(linkedUserIdValues) } },
       { projection: { _id: 1, name: 1, email: 1, image: 1 } },
     )
     .toArray();
@@ -236,18 +267,21 @@ const resolveUsersByIds = async (
 };
 
 /**
- * Lists doctor applications awaiting admin verification, newest first.
+ * Lists doctor applications across all verification statuses (pending,
+ * approved and rejected), newest first.
  *
  * Search matches the Better Auth user's name/email and the doctor's medical
  * license number. Pagination is applied to the doctor_profiles collection
  * before the user join so totals and pages reflect applications, not users.
  */
-export const listPendingDoctorApplications = async (
+export const listDoctorApplications = async (
   db: Db,
   query: AdminDoctorListQuery,
 ): Promise<AdminDoctorVerificationListResult> => {
   const collection = getDoctorProfileCollection(db);
-  const filter: Filter<DoctorProfile> = { applicationStatus: "pending" };
+  const filter: Filter<DoctorProfile> = {
+    applicationStatus: { $in: ["pending", "approved", "rejected"] },
+  };
 
   if (query.search) {
     const searchRegex = { $regex: escapeRegex(query.search), $options: "i" };
@@ -259,7 +293,7 @@ export const listPendingDoctorApplications = async (
       )
       .toArray();
     const matchedUserIds = matchingUsers
-      .map((user) => user._id)
+      .flatMap((user) => linkedUserIdValues(user._id))
       .filter((id): id is ObjectId => id instanceof ObjectId);
 
     const searchConditions: Filter<DoctorProfile>[] = [
@@ -278,7 +312,7 @@ export const listPendingDoctorApplications = async (
   const [total, docs] = await Promise.all([
     collection.countDocuments(filter),
     collection
-      .find(filter, { projection: PENDING_DOCTOR_PROJECTION })
+      .find(filter, { projection: DOCTOR_LIST_PROJECTION })
       .sort(sort)
       .skip(skip)
       .limit(query.limit)
@@ -288,8 +322,8 @@ export const listPendingDoctorApplications = async (
   const usersById = await resolveUsersByIds(
     db,
     docs
-      .map((doc) => doc.userId)
-      .filter((id): id is ObjectId => id instanceof ObjectId),
+      .map((doc) => doc.userId as LinkedUserId)
+      .filter((id) => id instanceof ObjectId || typeof id === "string"),
   );
 
   const data: AdminDoctorVerificationListItem[] = docs.map((doc) => {
@@ -350,7 +384,7 @@ export const getDoctorApplicationById = async (
   }
 
   const user = await getBetterAuthUserCollection(db).findOne(
-    { _id: profile.userId },
+    linkedUserIdFilter(profile.userId),
     {
       projection: {
         _id: 1,
@@ -449,10 +483,9 @@ export const approveDoctorApplication = async (
   }
 
   const users = getBetterAuthUserCollection(db);
-  const user = await users.findOne(
-    { _id: profile.userId },
-    { projection: { _id: 1 } },
-  );
+  const user = await users.findOne(linkedUserIdFilter(profile.userId), {
+    projection: { _id: 1 },
+  });
   if (!user) {
     throw new AdminServiceError(
       404,

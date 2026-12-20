@@ -7,7 +7,11 @@ import type { Collection, Db, ObjectId } from "mongodb";
 export const BETTER_AUTH_USER_COLLECTION = "user" as const;
 
 export interface BetterAuthUserRecord {
-  _id: ObjectId;
+  /**
+   * The MongoDB adapter stores ids as ObjectIds, but user documents created by
+   * older adapters or imported data can keep the 24-char hex string form.
+   */
+  _id: ObjectId | string;
   name?: unknown;
   email?: unknown;
   image?: unknown;

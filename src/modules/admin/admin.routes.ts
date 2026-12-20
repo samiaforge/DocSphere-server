@@ -6,7 +6,7 @@ import {
 import {
   approveDoctorApplication,
   getDoctorApplicationById,
-  listPendingDoctorApplications,
+  listDoctorApplications,
   reactivateDoctor,
   rejectDoctorApplication,
   suspendDoctor,
@@ -20,7 +20,7 @@ adminRouter.get(
   "/doctors",
   authenticate,
   authorizeRoles("admin"),
-  listPendingDoctorApplications,
+  listDoctorApplications,
 );
 
 // Single doctor application details (admin only).
