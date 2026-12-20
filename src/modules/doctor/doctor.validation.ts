@@ -1,7 +1,6 @@
-import {
-  DOCTOR_DEPARTMENTS,
-  type DoctorDepartment,
-  type DoctorProfileCreateInput,
+import type {
+  DoctorDepartment,
+  DoctorProfileCreateInput,
 } from "./doctor.interface.ts";
 
 export type ValidationResult<T> =
@@ -116,9 +115,6 @@ const isSafePublicImagePath = (value: string): boolean => {
   return /\.(png|jpg|jpeg|webp|avif|gif|svg)$/i.test(value);
 };
 
-const isDoctorDepartment = (value: string): value is DoctorDepartment =>
-  (DOCTOR_DEPARTMENTS as readonly string[]).includes(value);
-
 const parseDepartment = (
   value: unknown,
   errors: string[],
@@ -133,12 +129,11 @@ const parseDepartment = (
     return undefined;
   }
   const normalized = value.trim();
-  if (!isDoctorDepartment(normalized)) {
-    errors.push(
-      `Field 'department' must be one of: ${DOCTOR_DEPARTMENTS.join(", ")}.`,
-    );
+  if (normalized.length === 0) {
+    errors.push("Field 'department' must be a non-empty string.");
     return undefined;
   }
+  // Active-department membership is validated against MongoDB in the service layer.
   return normalized;
 };
 
@@ -585,10 +580,8 @@ export const parseDoctorListQuery = (
       errors.push("Field 'department' must be a string.");
     } else {
       const trimmed = raw.trim();
-      if (!isDoctorDepartment(trimmed)) {
-        errors.push(
-          `Field 'department' must be one of: ${DOCTOR_DEPARTMENTS.join(", ")}.`,
-        );
+      if (trimmed.length === 0) {
+        errors.push("Field 'department' must be a non-empty string.");
       } else {
         department = trimmed;
       }

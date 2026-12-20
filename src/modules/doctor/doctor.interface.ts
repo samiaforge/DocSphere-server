@@ -1,14 +1,5 @@
 import type { ObjectId } from "mongodb";
 
-export const DOCTOR_DEPARTMENTS = [
-  "Cardiology",
-  "Neurology",
-  "Pediatrics",
-  "Dermatology",
-  "Orthopedics",
-  "General Medicine",
-] as const;
-
 export type DoctorDepartment = string;
 
 export const DOCTOR_APPLICATION_STATUSES = [

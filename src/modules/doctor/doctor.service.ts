@@ -6,6 +6,7 @@ import type {
   DoctorPublicProfile,
 } from "./doctor.interface.ts";
 import { getDoctorProfileCollection } from "./doctor.model.ts";
+import { listActiveDepartmentNames } from "../department/department.service.ts";
 import type {
   DoctorListQuery,
   DoctorProfileCreatePayload,
@@ -85,6 +86,22 @@ const toObjectId = (value: string | ObjectId, fieldName: string): ObjectId => {
     return new ObjectId(value);
   }
   throw new DoctorServiceError(400, "VALIDATION_ERROR", `Invalid ${fieldName}.`);
+};
+
+const assertActiveDepartment = async (
+  db: Db,
+  department: string,
+  message: string,
+): Promise<void> => {
+  const activeDepartments = await listActiveDepartmentNames(db);
+  if (activeDepartments.includes(department)) return;
+
+  const detail =
+    activeDepartments.length > 0
+      ? `Field 'department' must be one of: ${activeDepartments.join(", ")}.`
+      : "Field 'department' must reference an active department.";
+
+  throw new DoctorServiceError(400, "VALIDATION_ERROR", message, [detail]);
 };
 
 const escapeRegex = (value: string): string =>
@@ -186,6 +203,7 @@ export const createDoctorProfile = async (
   payload: DoctorProfileCreatePayload,
 ): Promise<DoctorProfile> => {
   const userId = toObjectId(authenticatedUserId, "authenticated user id");
+  await assertActiveDepartment(db, payload.department, "Invalid doctor profile payload.");
   const collection = getDoctorProfileCollection(db);
   const now = new Date();
 
@@ -229,6 +247,9 @@ export const updateMyDoctorProfile = async (
   payload: DoctorProfileUpdatePayload,
 ): Promise<DoctorProfile> => {
   const userId = toObjectId(authenticatedUserId, "authenticated user id");
+  if (payload.department !== undefined) {
+    await assertActiveDepartment(db, payload.department, "Invalid doctor profile payload.");
+  }
   const collection = getDoctorProfileCollection(db);
 
   const updateFields: Partial<DoctorProfile> = {
@@ -279,6 +300,10 @@ export const listPublicDoctors = async (
   query: DoctorListQuery,
 ): Promise<PublicDoctorListResult> => {
   const collection = getDoctorProfileCollection(db);
+
+  if (query.department) {
+    await assertActiveDepartment(db, query.department, "Invalid doctor list query.");
+  }
 
   const filter: Filter<DoctorProfile> = {
     applicationStatus: "approved",
