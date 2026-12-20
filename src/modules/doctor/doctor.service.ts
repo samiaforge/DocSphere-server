@@ -2,6 +2,7 @@
 import type {
   DoctorDepartment,
   DoctorProfile,
+  DoctorPublicListItem,
   DoctorPublicProfile,
 } from "./doctor.interface.ts";
 import { getDoctorProfileCollection } from "./doctor.model.ts";
@@ -37,7 +38,7 @@ export class DoctorServiceError extends Error {
 }
 
 export interface PublicDoctorListResult {
-  data: DoctorPublicProfile[];
+  data: DoctorPublicListItem[];
   meta: {
     page: number;
     limit: number;
@@ -47,6 +48,13 @@ export interface PublicDoctorListResult {
     hasPrevPage: boolean;
   };
 }
+
+const BETTER_AUTH_USER_COLLECTION = "user" as const;
+
+type BetterAuthUserNameRecord = {
+  _id: ObjectId;
+  name?: unknown;
+};
 
 const PUBLIC_DOCTOR_PROJECTION = {
   department: 1,
@@ -64,6 +72,11 @@ const PUBLIC_DOCTOR_PROJECTION = {
   accountStatus: 1,
   createdAt: 1,
   updatedAt: 1,
+} as const;
+
+const PUBLIC_DOCTOR_LIST_PROJECTION = {
+  ...PUBLIC_DOCTOR_PROJECTION,
+  userId: 1,
 } as const;
 
 const toObjectId = (value: string | ObjectId, fieldName: string): ObjectId => {
@@ -91,6 +104,47 @@ const getSort = (sort: DoctorListQuery["sort"]): Sort => {
     default:
       return { createdAt: -1, _id: -1 };
   }
+};
+
+const resolveDoctorNamesByUserIds = async (
+  db: Db,
+  userIds: ObjectId[],
+): Promise<Map<string, string | null>> => {
+  const uniqueIds = Array.from(
+    new Map(userIds.map((id) => [id.toString(), id])).values(),
+  );
+  const nameByUserId = new Map<string, string | null>();
+
+  if (uniqueIds.length === 0) {
+    return nameByUserId;
+  }
+
+  const users = await db
+    .collection<BetterAuthUserNameRecord>(BETTER_AUTH_USER_COLLECTION)
+    .find(
+      { _id: { $in: uniqueIds } },
+      { projection: { _id: 1, name: 1 } },
+    )
+    .toArray();
+
+  for (const user of users) {
+    nameByUserId.set(
+      user._id.toString(),
+      typeof user.name === "string" && user.name.trim().length > 0
+        ? user.name
+        : null,
+    );
+  }
+
+  // Keep explicit nulls for missing/unreadable names so response shape is stable.
+  for (const id of uniqueIds) {
+    const key = id.toString();
+    if (!nameByUserId.has(key)) {
+      nameByUserId.set(key, null);
+    }
+  }
+
+  return nameByUserId;
 };
 
 const isMongoDuplicateKeyError = (
@@ -248,17 +302,38 @@ export const listPublicDoctors = async (
   const [total, docs] = await Promise.all([
     collection.countDocuments(filter),
     collection
-      .find(filter, { projection: PUBLIC_DOCTOR_PROJECTION })
+      .find(filter, { projection: PUBLIC_DOCTOR_LIST_PROJECTION })
       .sort(sort)
       .skip(skip)
       .limit(query.limit)
       .toArray(),
   ]);
 
+  const doctorDocs = docs as unknown as Array<
+    DoctorPublicProfile & { userId?: ObjectId }
+  >;
+  const nameByUserId = await resolveDoctorNamesByUserIds(
+    db,
+    doctorDocs
+      .map((doc) => doc.userId)
+      .filter((id): id is ObjectId => id instanceof ObjectId),
+  );
+
+  const data: DoctorPublicListItem[] = doctorDocs.map((doc) => {
+    const { userId, ...publicProfile } = doc;
+    return {
+      ...publicProfile,
+      name:
+        userId instanceof ObjectId
+          ? (nameByUserId.get(userId.toString()) ?? null)
+          : null,
+    };
+  });
+
   const totalPages = total === 0 ? 0 : Math.ceil(total / query.limit);
 
   return {
-    data: docs as unknown as DoctorPublicProfile[],
+    data,
     meta: {
       page: query.page,
       limit: query.limit,

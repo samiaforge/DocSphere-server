@@ -102,3 +102,11 @@ export type DoctorPublicProfile = Omit<
   DoctorProfile,
   "userId" | "medicalLicenseNumber" | "licenseDocumentRef" | "adminReview"
 >;
+
+/**
+ * Public doctor listing item enriched with the doctor's display name
+ * from the Better Auth user record (resolved via doctorProfile.userId).
+ */
+export type DoctorPublicListItem = DoctorPublicProfile & {
+  name: string | null;
+};
