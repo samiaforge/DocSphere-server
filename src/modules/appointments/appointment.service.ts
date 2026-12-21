@@ -5,9 +5,11 @@ import {
   ACTIVE_APPOINTMENT_STATUSES,
   type Appointment,
   type AppointmentDoctorSummary,
+  type AppointmentPatientActions,
   type AppointmentPatientSummary,
   type AppointmentStatus,
   type AppointmentView,
+  type PatientAppointmentView,
 } from "./appointment.interface.ts";
 import { getAppointmentCollection } from "./appointment.model.ts";
 import type {
@@ -56,7 +58,16 @@ export interface AppointmentListResult {
   meta: AppointmentListMeta;
 }
 
+export interface PatientAppointmentListResult {
+  data: PatientAppointmentView[];
+  meta: AppointmentListMeta;
+}
+
 const BETTER_AUTH_USER_COLLECTION = "user" as const;
+
+// Public Jitsi Meet deployment used for online consultation rooms. Each
+// appointment gets a deterministic room so both sides join the same call.
+const JITSI_MEET_BASE_URL = "https://meet.jit.si";
 
 type BetterAuthUserRecord = {
   _id: ObjectId | string;
@@ -274,6 +285,44 @@ const resolvePatientUserIdsMatchingSearch = async (
   return [...ids.values()];
 };
 
+/**
+ * Finds doctor profiles whose linked Better Auth user name matches the search
+ * term and returns the doctor profile ids stored on appointments.
+ */
+const resolveDoctorIdsMatchingSearch = async (
+  db: Db,
+  search: string,
+): Promise<ObjectId[]> => {
+  const pattern = new RegExp(escapeRegExp(search), "i");
+
+  const users = await db
+    .collection<BetterAuthUserRecord>(BETTER_AUTH_USER_COLLECTION)
+    .find({ name: pattern }, { projection: { _id: 1 } })
+    .toArray();
+
+  // Doctor profiles store `userId` as an ObjectId, while Better Auth may keep
+  // the same id as a string, so normalize both forms before matching.
+  const userIds = new Map<string, ObjectId>();
+  for (const user of users) {
+    if (user._id instanceof ObjectId) {
+      userIds.set(user._id.toHexString(), user._id);
+    } else if (/^[0-9a-fA-F]{24}$/.test(user._id)) {
+      userIds.set(user._id.toLowerCase(), new ObjectId(user._id));
+    }
+  }
+
+  if (userIds.size === 0) return [];
+
+  const doctors = await getDoctorProfileCollection(db)
+    .find(
+      { userId: { $in: [...userIds.values()] } },
+      { projection: { _id: 1 } },
+    )
+    .toArray();
+
+  return doctors.map((doctor) => doctor._id);
+};
+
 const resolveDoctorSummaries = async (
   db: Db,
   doctorIds: ObjectId[],
@@ -364,6 +413,48 @@ const buildAppointmentViews = async (
         : undefined,
     ),
   );
+};
+
+/**
+ * Room URL for an online consultation. In-person appointments never get one,
+ * and unpaid appointments are excluded so Join only appears once the persisted
+ * payment status is `paid`.
+ */
+const toMeetingUrl = (appointment: WithId<Appointment>): string | null => {
+  const paymentStatus = appointment.paymentStatus ?? "unpaid";
+  if (paymentStatus !== "paid" || appointment.mode !== "online") return null;
+  return `${JITSI_MEET_BASE_URL}/docsphere-${appointment._id.toHexString()}`;
+};
+
+const toPatientActions = (
+  appointment: WithId<Appointment>,
+  meetingUrl: string | null,
+): AppointmentPatientActions => {
+  const paymentStatus = appointment.paymentStatus ?? "unpaid";
+  const isTerminal =
+    appointment.status === "completed" || appointment.status === "cancelled";
+
+  return {
+    canPay: paymentStatus === "unpaid" && !isTerminal,
+    canCancel: appointment.status === "pending",
+    canJoin: meetingUrl !== null && !isTerminal,
+  };
+};
+
+const buildPatientAppointmentViews = async (
+  db: Db,
+  appointments: Array<WithId<Appointment>>,
+): Promise<PatientAppointmentView[]> => {
+  const views = await buildAppointmentViews(db, appointments);
+
+  return appointments.map((appointment, index) => {
+    const meetingUrl = toMeetingUrl(appointment);
+    return {
+      ...views[index],
+      meetingUrl,
+      actions: toPatientActions(appointment, meetingUrl),
+    };
+  });
 };
 
 /**
@@ -489,7 +580,7 @@ export const listMyAppointments = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
   query: AppointmentListQuery,
-): Promise<AppointmentListResult> => {
+): Promise<PatientAppointmentListResult> => {
   const patientUserId = toObjectId(
     authenticatedUserId,
     "authenticated user id",
@@ -500,7 +591,12 @@ export const listMyAppointments = async (
   if (query.status) filter.status = query.status;
   if (query.date) filter.date = query.date;
   if (query.search) {
-    filter.notes = new RegExp(escapeRegExp(query.search), "i");
+    const pattern = new RegExp(escapeRegExp(query.search), "i");
+    const doctorIds = await resolveDoctorIdsMatchingSearch(db, query.search);
+    filter.$or = [
+      { doctorId: { $in: doctorIds } },
+      { notes: pattern },
+    ];
   }
 
   const skip = (query.page - 1) * query.limit;
@@ -516,7 +612,7 @@ export const listMyAppointments = async (
   ]);
 
   return {
-    data: await buildAppointmentViews(db, appointments),
+    data: await buildPatientAppointmentViews(db, appointments),
     meta: buildMeta(query.page, query.limit, total),
   };
 };
@@ -634,7 +730,7 @@ export const cancelMyAppointment = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
   appointmentId: ObjectId,
-): Promise<AppointmentView> => {
+): Promise<PatientAppointmentView> => {
   const patientUserId = toObjectId(
     authenticatedUserId,
     "authenticated user id",
@@ -692,6 +788,86 @@ export const cancelMyAppointment = async (
     );
   }
 
-  const [view] = await buildAppointmentViews(db, [cancelled]);
+  const [view] = await buildPatientAppointmentViews(db, [cancelled]);
+  return view;
+};
+
+/**
+ * Completes payment for an unpaid appointment owned by the authenticated
+ * patient. The payment state lives on the appointment document, so a payment
+ * gateway can later perform the same persisted transition.
+ */
+export const payAppointment = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+  appointmentId: ObjectId,
+): Promise<PatientAppointmentView> => {
+  const patientUserId = toObjectId(
+    authenticatedUserId,
+    "authenticated user id",
+  );
+  const collection = getAppointmentCollection(db);
+
+  const appointment = await collection.findOne({
+    _id: appointmentId,
+    patientUserId,
+  });
+  if (!appointment) {
+    throw new AppointmentServiceError(
+      404,
+      "NOT_FOUND",
+      "Appointment not found.",
+    );
+  }
+
+  const paymentStatus = appointment.paymentStatus ?? "unpaid";
+  if (paymentStatus === "paid") {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "Appointment is already paid.",
+    );
+  }
+  if (paymentStatus === "refunded") {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "Refunded appointments cannot be paid again.",
+    );
+  }
+  if (
+    appointment.status === "cancelled" ||
+    appointment.status === "completed"
+  ) {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "Only active appointments can be paid.",
+    );
+  }
+
+  const paid = await collection.findOneAndUpdate(
+    {
+      _id: appointmentId,
+      patientUserId,
+      status: { $nin: ["cancelled", "completed"] },
+      $or: [
+        { paymentStatus: "unpaid" },
+        { paymentStatus: { $exists: false } },
+      ],
+    },
+    { $set: { paymentStatus: "paid", updatedAt: new Date() } },
+    { returnDocument: "after" },
+  );
+
+  if (!paid) {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "Appointment payment could not be completed. Please refresh and try again.",
+    );
+  }
+
+  const [view] = await buildPatientAppointmentViews(db, [paid]);
   return view;
 };

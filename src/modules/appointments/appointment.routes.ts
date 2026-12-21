@@ -8,6 +8,7 @@ import {
   createAppointment,
   listDoctorAppointments,
   listMyAppointments,
+  payAppointment,
   updateAppointmentStatus,
 } from "./appointment.controller.js";
 
@@ -43,6 +44,14 @@ appointmentRouter.patch(
   authenticate,
   authorizeRoles("operator"),
   updateAppointmentStatus,
+);
+
+// Patient pays for an unpaid appointment.
+appointmentRouter.patch(
+  "/:id/pay",
+  authenticate,
+  authorizeRoles("user"),
+  payAppointment,
 );
 
 // Patient cancels a pending appointment.

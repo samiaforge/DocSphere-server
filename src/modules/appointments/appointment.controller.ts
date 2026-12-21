@@ -6,6 +6,7 @@ import {
   createAppointment as createAppointmentService,
   listDoctorAppointments as listDoctorAppointmentsService,
   listMyAppointments as listMyAppointmentsService,
+  payAppointment as payAppointmentService,
   updateAppointmentStatus as updateAppointmentStatusService,
 } from "./appointment.service.ts";
 import {
@@ -252,6 +253,39 @@ export const cancelMyAppointment = async (req: Request, res: Response) => {
       res,
       200,
       "Appointment cancelled successfully.",
+      appointment,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const payAppointment = async (req: Request, res: Response) => {
+  try {
+    const user = req.user;
+    if (!user) {
+      return sendError(res, 401, "Authentication required.");
+    }
+
+    const parsedId = parseAppointmentIdParam(req.params.id);
+    if (!parsedId.ok) {
+      return sendError(res, 400, "Invalid appointment id.", parsedId.errors);
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const appointment = await payAppointmentService(
+      db,
+      user.id,
+      parsedId.data,
+    );
+    return sendSuccess(
+      res,
+      200,
+      "Appointment payment completed successfully.",
       appointment,
     );
   } catch (error) {

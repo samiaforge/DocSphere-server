@@ -89,3 +89,23 @@ export interface AppointmentView extends Omit<Appointment, "_id"> {
   doctor: AppointmentDoctorSummary | null;
   patient?: AppointmentPatientSummary;
 }
+
+/**
+ * Patient-row actions derived on the server from the persisted appointment
+ * status and payment state, so the client never decides them on its own.
+ */
+export interface AppointmentPatientActions {
+  canPay: boolean;
+  canCancel: boolean;
+  canJoin: boolean;
+}
+
+/**
+ * Patient dashboard appointment row. In addition to the base view it carries
+ * the Jitsi meeting URL (online + paid appointments only) and the actions the
+ * patient may perform on that row.
+ */
+export interface PatientAppointmentView extends AppointmentView {
+  meetingUrl: string | null;
+  actions: AppointmentPatientActions;
+}
