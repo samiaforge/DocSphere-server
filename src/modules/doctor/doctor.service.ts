@@ -416,6 +416,9 @@ export const listPublicDoctors = async (
     if (query.maxFee !== undefined) feeFilter.$lte = query.maxFee;
     filter.consultationFeeBDT = feeFilter;
   }
+  if (query.verified !== undefined) {
+    filter.isVerifiedBadge = query.verified;
+  }
   if (query.search) {
     const searchRegex = { $regex: escapeRegex(query.search), $options: "i" };
     const matchingUsers = await db

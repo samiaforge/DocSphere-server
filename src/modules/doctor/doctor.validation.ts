@@ -68,6 +68,7 @@ export interface DoctorListQuery {
   city?: string;
   minFee?: number;
   maxFee?: number;
+  verified?: boolean;
   sort: DoctorListSort;
 }
 
@@ -412,6 +413,7 @@ export const doctorListQuerySchema = {
     "location",
     "minFee",
     "maxFee",
+    "verified",
     "sort",
   ] as const,
   sortOptions: DOCTOR_LIST_SORT_OPTIONS,
@@ -423,11 +425,7 @@ export const doctorListQuerySchema = {
   maxLimit: 50,
 } as const;
 
-/**
- * Validates a doctor profile id from the request path. Requires the canonical
- * 24-character hex form: `ObjectId.isValid` alone also accepts arbitrary
- * 12-character strings, which are not real ObjectId representations.
- */
+
 export const parseDoctorIdParam = (
   input: unknown,
 ): ValidationResult<ObjectId> => {
@@ -683,6 +681,22 @@ export const parseDoctorListQuery = (
   const minFee = parseOptionalFee(source, "minFee", errors);
   const maxFee = parseOptionalFee(source, "maxFee", errors);
 
+  let verified: boolean | undefined;
+  if (source.verified !== undefined && source.verified !== "") {
+    const raw = Array.isArray(source.verified)
+      ? source.verified[0]
+      : source.verified;
+    const normalized =
+      typeof raw === "string" ? raw.trim().toLowerCase() : raw;
+    if (normalized === "true" || normalized === true) {
+      verified = true;
+    } else if (normalized === "false" || normalized === false) {
+      verified = false;
+    } else {
+      errors.push("Field 'verified' must be 'true' or 'false'.");
+    }
+  }
+
   if (minFee !== undefined && maxFee !== undefined && minFee > maxFee) {
     errors.push("Field 'minFee' must be less than or equal to 'maxFee'.");
   }
@@ -712,6 +726,7 @@ export const parseDoctorListQuery = (
   if (resolvedCity) data.city = resolvedCity;
   if (minFee !== undefined) data.minFee = minFee;
   if (maxFee !== undefined) data.maxFee = maxFee;
+  if (verified !== undefined) data.verified = verified;
   return { ok: true, data };
 };
 
