@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import type { AdminUserRole, AdminUserStatus } from "./admin.interface.ts";
 
 export type AdminValidationResult<T> =
   | { ok: true; data: T }
@@ -8,6 +9,17 @@ export interface AdminDoctorListQuery {
   page: number;
   limit: number;
   search?: string;
+}
+
+export interface AdminUserListQuery {
+  page: number;
+  limit: number;
+  search?: string;
+}
+
+export interface AdminUserUpdatePayload {
+  role?: AdminUserRole;
+  status?: AdminUserStatus;
 }
 
 export interface AdminDoctorApprovePayload {
@@ -57,6 +69,27 @@ export const adminDoctorListQuerySchema = {
   },
   maxLimit: 50,
   maxSearchLength: 120,
+} as const;
+
+export const adminUserListQuerySchema = {
+  allowedFields: ["page", "limit", "search"] as const,
+  defaults: {
+    page: 1,
+    limit: 10,
+  },
+  maxLimit: 50,
+  maxSearchLength: 120,
+} as const;
+
+/**
+ * Role and account-status updates accept only those two fields. Identity and
+ * authentication fields (name, email, password, banned, ...) are server-owned
+ * and rejected if a client tries to send them.
+ */
+export const adminUserUpdateSchema = {
+  allowedFields: ["role", "status"] as const,
+  roles: ["user", "operator", "admin"] as const,
+  statuses: ["active", "inactive"] as const,
 } as const;
 
 type UnknownRecord = Record<string, unknown>;
@@ -114,13 +147,11 @@ const parseSearch = (
 };
 
 /**
- * Validates a doctor profile id from the request path. Requires the canonical
+ * Validates a MongoDB id from the request path. Requires the canonical
  * 24-character hex form: `ObjectId.isValid` alone also accepts arbitrary
  * 12-character strings, which are not real ObjectId representations.
  */
-export const parseAdminDoctorIdParam = (
-  input: unknown,
-): AdminValidationResult<ObjectId> => {
+const parseObjectIdParam = (input: unknown): AdminValidationResult<ObjectId> => {
   const raw = Array.isArray(input) ? input[0] : input;
 
   if (typeof raw !== "string" || !/^[0-9a-fA-F]{24}$/.test(raw)) {
@@ -129,6 +160,16 @@ export const parseAdminDoctorIdParam = (
 
   return { ok: true, data: new ObjectId(raw) };
 };
+
+/** Validates a doctor profile id from the request path. */
+export const parseAdminDoctorIdParam = (
+  input: unknown,
+): AdminValidationResult<ObjectId> => parseObjectIdParam(input);
+
+/** Validates a Better Auth user id from the request path. */
+export const parseAdminUserIdParam = (
+  input: unknown,
+): AdminValidationResult<ObjectId> => parseObjectIdParam(input);
 
 export const parseAdminDoctorApprovePayload = (
   input: unknown,
@@ -284,5 +325,103 @@ export const parseAdminDoctorListQuery = (
 
   const data: AdminDoctorListQuery = { page, limit };
   if (search) data.search = search;
+  return { ok: true, data };
+};
+
+export const parseAdminUserListQuery = (
+  input: unknown,
+): AdminValidationResult<AdminUserListQuery> => {
+  const errors: string[] = [];
+  const source: UnknownRecord = isRecord(input) ? input : {};
+  const allowedFields = new Set<string>(adminUserListQuerySchema.allowedFields);
+
+  for (const key of Object.keys(source)) {
+    if (!allowedFields.has(key)) {
+      errors.push(`Field '${key}' is not allowed.`);
+    }
+  }
+
+  const page = parsePositiveInt(
+    source.page,
+    "page",
+    adminUserListQuerySchema.defaults.page,
+    10000,
+    errors,
+  );
+  const limit = parsePositiveInt(
+    source.limit,
+    "limit",
+    adminUserListQuerySchema.defaults.limit,
+    adminUserListQuerySchema.maxLimit,
+    errors,
+  );
+  const search = parseSearch(
+    source.search,
+    adminUserListQuerySchema.maxSearchLength,
+    errors,
+  );
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const data: AdminUserListQuery = { page, limit };
+  if (search) data.search = search;
+  return { ok: true, data };
+};
+
+export const parseAdminUserUpdatePayload = (
+  input: unknown,
+): AdminValidationResult<AdminUserUpdatePayload> => {
+  if (!isRecord(input)) {
+    return { ok: false, errors: ["Request body must be a JSON object."] };
+  }
+
+  const errors: string[] = [];
+  const allowedFields = new Set<string>(adminUserUpdateSchema.allowedFields);
+
+  for (const key of Object.keys(input)) {
+    if (!allowedFields.has(key)) {
+      errors.push(`Field '${key}' is not allowed.`);
+    }
+  }
+
+  let role: AdminUserRole | undefined;
+  if (input.role !== undefined) {
+    if (
+      typeof input.role !== "string" ||
+      !(adminUserUpdateSchema.roles as readonly string[]).includes(input.role)
+    ) {
+      errors.push(
+        `Field 'role' must be one of: ${adminUserUpdateSchema.roles.join(", ")}.`,
+      );
+    } else {
+      role = input.role as AdminUserRole;
+    }
+  }
+
+  let status: AdminUserStatus | undefined;
+  if (input.status !== undefined) {
+    if (
+      typeof input.status !== "string" ||
+      !(adminUserUpdateSchema.statuses as readonly string[]).includes(
+        input.status,
+      )
+    ) {
+      errors.push(
+        `Field 'status' must be one of: ${adminUserUpdateSchema.statuses.join(", ")}.`,
+      );
+    } else {
+      status = input.status as AdminUserStatus;
+    }
+  }
+
+  if (role === undefined && status === undefined && errors.length === 0) {
+    errors.push("At least one of 'role' or 'status' is required.");
+  }
+
+  if (errors.length > 0) return { ok: false, errors };
+
+  const data: AdminUserUpdatePayload = {};
+  if (role !== undefined) data.role = role;
+  if (status !== undefined) data.status = status;
   return { ok: true, data };
 };

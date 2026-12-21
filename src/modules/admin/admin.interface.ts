@@ -52,6 +52,41 @@ export interface AdminDoctorAccountSummary {
   emailVerified: boolean | null;
 }
 
+export type AdminUserRole = "user" | "operator" | "admin";
+
+export type AdminUserStatus = "active" | "inactive";
+
+/**
+ * Safe admin-facing view of a Better Auth user. Only display/profile fields
+ * are projected; authentication secrets (password hashes, sessions, tokens)
+ * are never read or returned by the admin module.
+ */
+export interface AdminUserListItem {
+  _id: string;
+  name: string;
+  email: string;
+  image: string | null;
+  role: AdminUserRole;
+  status: AdminUserStatus;
+  phone: string | null;
+  bio: string | null;
+  createdAt: Date | null;
+}
+
+export interface AdminUserListMeta {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+  hasNextPage: boolean;
+  hasPrevPage: boolean;
+}
+
+export interface AdminUserListResult {
+  data: AdminUserListItem[];
+  meta: AdminUserListMeta;
+}
+
 /**
  * Admin-facing full detail of a single doctor application.
  * `adminReview` is read-only metadata; approval/rejection actions are separate.

@@ -13,6 +13,8 @@ import type {
   AdminDoctorVerificationDetail,
   AdminDoctorVerificationListItem,
   AdminDoctorVerificationListResult,
+  AdminUserListItem,
+  AdminUserListResult,
 } from "./admin.interface.ts";
 import { getBetterAuthUserCollection } from "./admin.model.ts";
 import type { BetterAuthUserRecord } from "./admin.model.ts";
@@ -21,6 +23,8 @@ import type {
   AdminDoctorListQuery,
   AdminDoctorRejectPayload,
   AdminDoctorVerificationPayload,
+  AdminUserListQuery,
+  AdminUserUpdatePayload,
 } from "./admin.validation.ts";
 
 export type AdminServiceErrorCode =
@@ -134,6 +138,56 @@ const linkedUserIdFilter = (
   userId: LinkedUserId,
 ): Filter<BetterAuthUserRecord> => ({
   _id: { $in: linkedUserIdValues(userId) },
+});
+
+/**
+ * Only display/profile fields are projected for the user directory.
+ * Password hashes, accounts, sessions, and tokens are never read.
+ */
+const USER_SAFE_PROJECTION = {
+  _id: 1,
+  name: 1,
+  email: 1,
+  image: 1,
+  role: 1,
+  banned: 1,
+  phone: 1,
+  bio: 1,
+  createdAt: 1,
+} as const;
+
+type NormalizedUserRole = "user" | "operator" | "admin";
+
+/**
+ * Better Auth stores roles as a single value, a comma-separated string, or an
+ * array. Resolve the highest supported role, defaulting to `user`.
+ */
+const normalizeUserRole = (value: unknown): NormalizedUserRole => {
+  let highest: NormalizedUserRole = "user";
+
+  for (const token of roleTokens(value)) {
+    if (token === "admin") return "admin";
+    if (token === "operator") highest = "operator";
+  }
+
+  return highest;
+};
+
+const toUserStatus = (banned: unknown): "active" | "inactive" =>
+  banned === true ? "inactive" : "active";
+
+const toAdminUserListItem = (
+  user: WithId<BetterAuthUserRecord>,
+): AdminUserListItem => ({
+  _id: user._id.toString(),
+  name: toNullableString(user.name) ?? "",
+  email: toNullableString(user.email) ?? "",
+  image: toNullableString(user.image),
+  role: normalizeUserRole(user.role),
+  status: toUserStatus(user.banned),
+  phone: toNullableString(user.phone),
+  bio: toNullableString(user.bio),
+  createdAt: user.createdAt instanceof Date ? user.createdAt : null,
 });
 
 /**
@@ -882,4 +936,170 @@ export const rejectDoctorApplication = async (
   }
 
   return getDoctorApplicationById(db, doctorId);
+};
+
+/**
+ * Finds the doctor profile linked to a Better Auth user id, accepting both
+ * ObjectId and 24-char hex string representations of the id.
+ */
+const findDoctorProfileByUserId = async (
+  db: Db,
+  userId: LinkedUserId,
+): Promise<WithId<DoctorProfile> | null> => {
+  const doctorUserIds = linkedUserIdValues(userId).filter(
+    (id): id is ObjectId => id instanceof ObjectId,
+  );
+  if (doctorUserIds.length === 0) return null;
+
+  return getDoctorProfileCollection(db).findOne(
+    { userId: { $in: doctorUserIds } },
+    { projection: { applicationStatus: 1 } },
+  );
+};
+
+/**
+ * Lists Better Auth users for the admin user directory, newest first.
+ *
+ * Search matches name, email, or role. Pagination is applied to the `user`
+ * collection itself. Only safe display/profile fields are projected, so
+ * passwords, accounts, sessions, and tokens never leave the database.
+ */
+export const listUsers = async (
+  db: Db,
+  query: AdminUserListQuery,
+): Promise<AdminUserListResult> => {
+  const collection = getBetterAuthUserCollection(db);
+  const filter: Filter<BetterAuthUserRecord> = {};
+
+  if (query.search) {
+    const searchRegex = { $regex: escapeRegex(query.search), $options: "i" };
+    filter.$or = [
+      { name: searchRegex },
+      { email: searchRegex },
+      { role: searchRegex },
+    ];
+  }
+
+  const skip = (query.page - 1) * query.limit;
+  const sort: Sort = { createdAt: -1, _id: -1 };
+
+  const [total, users] = await Promise.all([
+    collection.countDocuments(filter),
+    collection
+      .find(filter, { projection: USER_SAFE_PROJECTION })
+      .sort(sort)
+      .skip(skip)
+      .limit(query.limit)
+      .toArray(),
+  ]);
+
+  const totalPages = total === 0 ? 0 : Math.ceil(total / query.limit);
+
+  return {
+    data: users.map(toAdminUserListItem),
+    meta: {
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages,
+      hasNextPage: query.page < totalPages,
+      hasPrevPage: query.page > 1 && totalPages > 0,
+    },
+  };
+};
+
+/**
+ * Updates a Better Auth user's role and/or account status.
+ *
+ * Safety rules:
+ * - an admin cannot change their own role or disable their own account;
+ * - `operator` is only assigned when the linked doctor profile is approved,
+ *   preserving the existing approval/role-promotion flow;
+ * - only `role`, `banned`/ban metadata, and `updatedAt` are written. Doctor
+ *   profile documents are read for validation but never modified here.
+ */
+export const updateUser = async (
+  db: Db,
+  userId: ObjectId,
+  adminUserId: string | ObjectId,
+  payload: AdminUserUpdatePayload,
+): Promise<AdminUserListItem> => {
+  const users = getBetterAuthUserCollection(db);
+  const user = await users.findOne(linkedUserIdFilter(userId), {
+    projection: { _id: 1, role: 1, banned: 1 },
+  });
+
+  if (!user) {
+    throw new AdminServiceError(404, "NOT_FOUND", "User not found.");
+  }
+
+  const adminId = adminUserId.toString();
+  const isSelf =
+    user._id.toString() === adminId || userId.toString() === adminId;
+  const currentRole = normalizeUserRole(user.role);
+  const currentStatus = toUserStatus(user.banned);
+
+  if (isSelf && payload.role !== undefined && payload.role !== currentRole) {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "You cannot change your own role.",
+    );
+  }
+
+  if (isSelf && payload.status === "inactive" && currentStatus === "active") {
+    throw new AdminServiceError(
+      409,
+      "CONFLICT",
+      "You cannot disable your own account.",
+    );
+  }
+
+  if (payload.role === "operator") {
+    const doctor = await findDoctorProfileByUserId(db, user._id);
+    if (!doctor || doctor.applicationStatus !== "approved") {
+      throw new AdminServiceError(
+        409,
+        "CONFLICT",
+        "The operator role can only be assigned to a user with an approved doctor profile.",
+      );
+    }
+  }
+
+  const setFields: Partial<BetterAuthUserRecord> = { updatedAt: new Date() };
+  const unsetFields: Partial<Record<keyof BetterAuthUserRecord, "">> = {};
+
+  if (payload.role !== undefined) {
+    setFields.role = payload.role;
+  }
+
+  if (payload.status !== undefined) {
+    if (payload.status === "inactive") {
+      setFields.banned = true;
+      setFields.banReason = "Account disabled by an administrator.";
+      unsetFields.banExpires = "";
+    } else {
+      setFields.banned = false;
+      unsetFields.banReason = "";
+      unsetFields.banExpires = "";
+    }
+  }
+
+  const update: UpdateFilter<BetterAuthUserRecord> = { $set: setFields };
+  if (Object.keys(unsetFields).length > 0) {
+    update.$unset = unsetFields;
+  }
+
+  const updated = await users.findOneAndUpdate(
+    { _id: user._id },
+    update,
+    { returnDocument: "after", projection: USER_SAFE_PROJECTION },
+  );
+
+  if (!updated) {
+    // The user disappeared between the read and the write.
+    throw new AdminServiceError(404, "NOT_FOUND", "User not found.");
+  }
+
+  return toAdminUserListItem(updated);
 };

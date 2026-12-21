@@ -4,10 +4,12 @@ import {
   approveDoctorApplication as approveDoctorApplicationService,
   getDoctorApplicationById as getDoctorApplicationByIdService,
   listDoctorApplications as listDoctorApplicationsService,
+  listUsers as listUsersService,
   reactivateDoctor as reactivateDoctorService,
   rejectDoctorApplication as rejectDoctorApplicationService,
   suspendDoctor as suspendDoctorService,
   updateDoctorVerificationBadge as updateDoctorVerificationBadgeService,
+  updateUser as updateUserService,
 } from "./admin.service.ts";
 import {
   parseAdminDoctorApprovePayload,
@@ -15,6 +17,9 @@ import {
   parseAdminDoctorListQuery,
   parseAdminDoctorRejectPayload,
   parseAdminDoctorVerificationPayload,
+  parseAdminUserIdParam,
+  parseAdminUserListQuery,
+  parseAdminUserUpdatePayload,
 } from "./admin.validation.ts";
 
 type ApiSuccess<T> = {
@@ -314,6 +319,70 @@ export const updateDoctorVerification = async (
       "Doctor verification badge updated successfully.",
       detail,
     );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const listUsers = async (req: Request, res: Response) => {
+  try {
+    const parsed = parseAdminUserListQuery(req.query);
+    if (!parsed.ok) {
+      return sendError(res, 400, "Invalid user query.", parsed.errors);
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const result = await listUsersService(db, parsed.data);
+    return sendSuccess(
+      res,
+      200,
+      "Users fetched successfully.",
+      result.data,
+      result.meta,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const updateUser = async (req: Request, res: Response) => {
+  try {
+    const admin = req.user;
+    if (!admin) {
+      return sendError(res, 401, "Authentication required.");
+    }
+
+    const parsedId = parseAdminUserIdParam(req.params.id);
+    if (!parsedId.ok) {
+      return sendError(res, 400, "Invalid user id.", parsedId.errors);
+    }
+
+    const parsedBody = parseAdminUserUpdatePayload(req.body);
+    if (!parsedBody.ok) {
+      return sendError(
+        res,
+        400,
+        "Invalid user update payload.",
+        parsedBody.errors,
+      );
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const updated = await updateUserService(
+      db,
+      parsedId.data,
+      admin.id,
+      parsedBody.data,
+    );
+    return sendSuccess(res, 200, "User updated successfully.", updated);
   } catch (error) {
     return handleControllerError(res, error);
   }

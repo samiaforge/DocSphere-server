@@ -7,13 +7,31 @@ import {
   approveDoctorApplication,
   getDoctorApplicationById,
   listDoctorApplications,
+  listUsers,
   reactivateDoctor,
   rejectDoctorApplication,
   suspendDoctor,
   updateDoctorVerification,
+  updateUser,
 } from "./admin.controller.js";
 
 export const adminRouter = Router();
+
+// User directory with search and pagination (admin only).
+adminRouter.get(
+  "/users",
+  authenticate,
+  authorizeRoles("admin"),
+  listUsers,
+);
+
+// Update a user's role and/or account status (admin only).
+adminRouter.patch(
+  "/users/:id",
+  authenticate,
+  authorizeRoles("admin"),
+  updateUser,
+);
 
 // Doctor verification queue (admin only).
 adminRouter.get(
