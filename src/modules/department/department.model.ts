@@ -7,6 +7,9 @@ export interface DepartmentDocument {
   name: string;
   slug: string;
   description: string;
+  /** Lucide icon name. Older documents may only have `icon`. */
+  iconName?: string;
+  /** Legacy alias kept for the existing public API. */
   icon: string;
   isActive: boolean;
   sortOrder: number;

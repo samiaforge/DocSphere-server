@@ -8,7 +8,7 @@ const departments = [
     slug: "cardiology",
     description:
       "Specialized care for heart health and cardiovascular conditions.",
-    icon: "heart-pulse",
+    iconName: "heart-pulse",
     sortOrder: 1,
   },
   {
@@ -16,7 +16,7 @@ const departments = [
     slug: "neurology",
     description:
       "Diagnosis and care for brain, nerve, and nervous system conditions.",
-    icon: "brain",
+    iconName: "brain",
     sortOrder: 2,
   },
   {
@@ -24,7 +24,7 @@ const departments = [
     slug: "pediatrics",
     description:
       "Healthcare focused on the health and development of children.",
-    icon: "baby",
+    iconName: "baby",
     sortOrder: 3,
   },
   {
@@ -32,7 +32,7 @@ const departments = [
     slug: "dermatology",
     description:
       "Care for skin, hair, and nail conditions.",
-    icon: "scan",
+    iconName: "scan",
     sortOrder: 4,
   },
   {
@@ -40,7 +40,7 @@ const departments = [
     slug: "orthopedics",
     description:
       "Treatment and care for bones, joints, muscles, and movement.",
-    icon: "bone",
+    iconName: "bone",
     sortOrder: 5,
   },
   {
@@ -48,7 +48,7 @@ const departments = [
     slug: "general-medicine",
     description:
       "General healthcare, health assessments, and common medical conditions.",
-    icon: "stethoscope",
+    iconName: "stethoscope",
     sortOrder: 6,
   },
 ];
@@ -75,6 +75,8 @@ export const seedDepartments = async (db: Db): Promise<void> => {
       {
         $setOnInsert: {
           ...department,
+          // Keep the legacy alias for the existing public department API.
+          icon: department.iconName,
           isActive: true,
           createdAt: now,
           updatedAt: now,
