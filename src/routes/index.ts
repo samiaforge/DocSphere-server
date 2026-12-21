@@ -3,6 +3,7 @@ import adminRouter from "../modules/admin/admin.routes.js";
 import appointmentRouter from "../modules/appointments/appointment.routes.js";
 import doctorRouter from "../modules/doctor/doctor.routes.js";
 import departmentRouter from "../modules/department/department.routes.js";
+import savedSpecialistRouter from "../modules/saved-specialists/saved-specialist.routes.js";
 import slotRouter from "../modules/slot/slot.routes.js";
 import uploadRouter from "../modules/upload/upload.routes.js";
 
@@ -13,6 +14,7 @@ router.use("/specialists", doctorRouter);
 router.use("/departments", departmentRouter);
 router.use("/slots", slotRouter);
 router.use("/appointments", appointmentRouter);
+router.use("/saved-specialists", savedSpecialistRouter);
 router.use("/uploads", uploadRouter);
 
 export default router;
