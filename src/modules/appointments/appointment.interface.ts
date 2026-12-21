@@ -38,11 +38,27 @@ export type AppointmentPaymentStatus =
   (typeof APPOINTMENT_PAYMENT_STATUSES)[number];
 
 /**
+ * Reference to a prescription or medical document uploaded by the patient.
+ * Only the storage reference is persisted, never the file bytes.
+ */
+export interface AppointmentMedicalDocument {
+  /** Upload reference (ImgBB URL produced by the upload service). */
+  url: string;
+  fileName?: string;
+  mimeType?: string;
+  uploadedAt: Date;
+}
+
+/**
  * Patient booking for one consultation slot.
  *
  * `doctorId`, `date`, `startTime`, `endTime`, `mode`, fee and clinic affiliation
  * are copied from the slot at booking time so the appointment record stays
  * readable even if the slot is later changed or removed.
+ *
+ * `patientPhoneNumber`, `reasonForVisit` and `medicalHistory` are supplied by
+ * the authenticated patient. Phone number and reason are required; medical
+ * history is optional.
  */
 export interface Appointment {
   _id?: ObjectId;
@@ -58,6 +74,13 @@ export interface Appointment {
   status: AppointmentStatus;
   /** Optional for appointments created before payment tracking existed. */
   paymentStatus?: AppointmentPaymentStatus;
+  /** Optional only for appointments created before booking details existed. */
+  patientPhoneNumber?: string;
+  /** Optional only for appointments created before booking details existed. */
+  reasonForVisit?: string;
+  /** Optional uploaded prescriptions/documents. */
+  medicalHistory?: AppointmentMedicalDocument[];
+  /** Legacy free-text field kept so old appointments stay readable. */
   notes?: string;
   createdAt: Date;
   updatedAt: Date;
@@ -83,9 +106,18 @@ export interface AppointmentPatientSummary {
  * API-facing appointment with joined display data. Only safe public fields of
  * the linked users are included (never credentials, sessions or tokens).
  */
-export interface AppointmentView extends Omit<Appointment, "_id"> {
+export interface AppointmentView
+  extends Omit<
+    Appointment,
+    "_id" | "patientPhoneNumber" | "reasonForVisit" | "medicalHistory"
+  > {
   _id: ObjectId;
   paymentStatus: AppointmentPaymentStatus;
+  /** Present for new bookings; null for legacy appointments without a phone. */
+  patientPhoneNumber: string | null;
+  /** Falls back to the legacy `notes` value for old appointments. */
+  reasonForVisit: string | null;
+  medicalHistory: AppointmentMedicalDocument[];
   doctor: AppointmentDoctorSummary | null;
   patient?: AppointmentPatientSummary;
 }

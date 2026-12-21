@@ -1,4 +1,5 @@
 import { ObjectId } from "mongodb";
+import { isTrustedImgbbImageUrl } from "../../utils/image-url.js";
 import {
   APPOINTMENT_STATUSES,
   type AppointmentStatus,
@@ -8,9 +9,17 @@ export type AppointmentValidationResult<T> =
   | { ok: true; data: T }
   | { ok: false; errors: string[] };
 
+export interface AppointmentMedicalHistoryInput {
+  url: string;
+  fileName?: string;
+  mimeType?: string;
+}
+
 export interface AppointmentCreatePayload {
   slotId: ObjectId;
-  notes?: string;
+  patientPhoneNumber: string;
+  reasonForVisit: string;
+  medicalHistory?: AppointmentMedicalHistoryInput[];
 }
 
 export interface AppointmentListQuery {
@@ -36,9 +45,22 @@ export const OPERATOR_UPDATABLE_STATUSES = [
 ] as const;
 
 export const appointmentCreateSchema = {
-  allowedFields: ["slotId", "notes"] as const,
-  requiredFields: ["slotId"] as const,
-  maxNotesLength: 1000,
+  allowedFields: [
+    "slotId",
+    "patientPhoneNumber",
+    "reasonForVisit",
+    "medicalHistory",
+  ] as const,
+  requiredFields: ["slotId", "patientPhoneNumber", "reasonForVisit"] as const,
+  maxReasonLength: 1000,
+  maxMedicalHistoryFiles: 5,
+  maxFileNameLength: 200,
+  allowedMedicalMimeTypes: [
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+  ] as const,
 } as const;
 
 export const appointmentStatusSchema = {
@@ -146,6 +168,158 @@ export const parseAppointmentIdParam = (
   return { ok: true, data: new ObjectId(raw) };
 };
 
+const PHONE_ALLOWED_PATTERN = /^\+?[0-9][0-9\s()-]*$/;
+
+const parsePatientPhoneNumber = (
+  value: unknown,
+  errors: string[],
+): string | undefined => {
+  if (value === undefined || value === null || value === "") {
+    errors.push("Field 'patientPhoneNumber' is required.");
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    errors.push("Field 'patientPhoneNumber' must be a string.");
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    errors.push("Field 'patientPhoneNumber' is required.");
+    return undefined;
+  }
+
+  const digits = trimmed.replace(/\D/g, "");
+  if (
+    trimmed.length > 20 ||
+    !PHONE_ALLOWED_PATTERN.test(trimmed) ||
+    digits.length < 7 ||
+    digits.length > 15
+  ) {
+    errors.push(
+      "Field 'patientPhoneNumber' must be a valid phone number containing 7 to 15 digits.",
+    );
+    return undefined;
+  }
+
+  return trimmed;
+};
+
+const parseReasonForVisit = (
+  value: unknown,
+  errors: string[],
+): string | undefined => {
+  if (value === undefined || value === null || value === "") {
+    errors.push("Field 'reasonForVisit' is required.");
+    return undefined;
+  }
+  if (typeof value !== "string") {
+    errors.push("Field 'reasonForVisit' must be a string.");
+    return undefined;
+  }
+
+  const trimmed = value.trim();
+  if (trimmed.length === 0) {
+    errors.push("Field 'reasonForVisit' is required.");
+    return undefined;
+  }
+  if (trimmed.length > appointmentCreateSchema.maxReasonLength) {
+    errors.push(
+      `Field 'reasonForVisit' must be at most ${appointmentCreateSchema.maxReasonLength} characters.`,
+    );
+    return undefined;
+  }
+
+  return trimmed;
+};
+
+const parseMedicalHistory = (
+  value: unknown,
+  errors: string[],
+): AppointmentMedicalHistoryInput[] | undefined => {
+  if (value === undefined || value === null) return undefined;
+  if (!Array.isArray(value)) {
+    errors.push("Field 'medicalHistory' must be an array.");
+    return undefined;
+  }
+  if (value.length === 0) return undefined;
+  if (value.length > appointmentCreateSchema.maxMedicalHistoryFiles) {
+    errors.push(
+      `Field 'medicalHistory' must contain at most ${appointmentCreateSchema.maxMedicalHistoryFiles} files.`,
+    );
+    return undefined;
+  }
+
+  const seenUrls = new Set<string>();
+  const documents: AppointmentMedicalHistoryInput[] = [];
+
+  value.forEach((item, index) => {
+    const label = `medicalHistory[${index}]`;
+    let url: unknown;
+    let fileName: unknown;
+    let mimeType: unknown;
+
+    if (typeof item === "string") {
+      url = item;
+    } else if (isRecord(item)) {
+      url = item.url;
+      fileName = item.fileName;
+      mimeType = item.mimeType;
+    } else {
+      errors.push(`Field '${label}' must be an object or a URL string.`);
+      return;
+    }
+
+    if (typeof url !== "string" || !isTrustedImgbbImageUrl(url.trim())) {
+      errors.push(`Field '${label}.url' must be a valid uploaded file reference.`);
+      return;
+    }
+
+    const normalizedUrl = url.trim();
+    if (seenUrls.has(normalizedUrl)) {
+      errors.push(`Field '${label}.url' is a duplicate upload.`);
+      return;
+    }
+    seenUrls.add(normalizedUrl);
+
+    const document: AppointmentMedicalHistoryInput = { url: normalizedUrl };
+
+    if (fileName !== undefined) {
+      if (
+        typeof fileName !== "string" ||
+        fileName.trim().length === 0 ||
+        fileName.trim().length > appointmentCreateSchema.maxFileNameLength
+      ) {
+        errors.push(
+          `Field '${label}.fileName' must be between 1 and ${appointmentCreateSchema.maxFileNameLength} characters.`,
+        );
+      } else {
+        document.fileName = fileName.trim();
+      }
+    }
+
+    if (mimeType !== undefined) {
+      const normalizedMimeType =
+        typeof mimeType === "string" ? mimeType.trim() : "";
+      if (
+        !appointmentCreateSchema.allowedMedicalMimeTypes.includes(
+          normalizedMimeType as (typeof appointmentCreateSchema.allowedMedicalMimeTypes)[number],
+        )
+      ) {
+        errors.push(
+          `Field '${label}.mimeType' must be one of: ${appointmentCreateSchema.allowedMedicalMimeTypes.join(", ")}.`,
+        );
+      } else {
+        document.mimeType = normalizedMimeType;
+      }
+    }
+
+    documents.push(document);
+  });
+
+  return documents.length > 0 ? documents : undefined;
+};
+
 export const parseAppointmentCreatePayload = (
   input: unknown,
 ): AppointmentValidationResult<AppointmentCreatePayload> => {
@@ -168,28 +342,28 @@ export const parseAppointmentCreatePayload = (
     slotId = new ObjectId(input.slotId);
   }
 
-  let notes: string | undefined;
-  if (input.notes !== undefined) {
-    if (typeof input.notes !== "string") {
-      errors.push("Field 'notes' must be a string.");
-    } else {
-      const trimmed = input.notes.trim();
-      if (trimmed.length > appointmentCreateSchema.maxNotesLength) {
-        errors.push(
-          `Field 'notes' must be at most ${appointmentCreateSchema.maxNotesLength} characters.`,
-        );
-      } else if (trimmed.length > 0) {
-        notes = trimmed;
-      }
-    }
-  }
+  const patientPhoneNumber = parsePatientPhoneNumber(
+    input.patientPhoneNumber,
+    errors,
+  );
+  const reasonForVisit = parseReasonForVisit(input.reasonForVisit, errors);
+  const medicalHistory = parseMedicalHistory(input.medicalHistory, errors);
 
-  if (errors.length > 0 || !slotId) {
+  if (
+    errors.length > 0 ||
+    !slotId ||
+    !patientPhoneNumber ||
+    !reasonForVisit
+  ) {
     return { ok: false, errors };
   }
 
-  const data: AppointmentCreatePayload = { slotId };
-  if (notes) data.notes = notes;
+  const data: AppointmentCreatePayload = {
+    slotId,
+    patientPhoneNumber,
+    reasonForVisit,
+  };
+  if (medicalHistory) data.medicalHistory = medicalHistory;
   return { ok: true, data };
 };
 

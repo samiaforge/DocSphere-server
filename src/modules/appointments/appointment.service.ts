@@ -376,12 +376,23 @@ const toAppointmentView = (
   doctor: AppointmentDoctorSummary | null,
   patient?: AppointmentPatientSummary,
 ): AppointmentView => {
-  const { _id, ...rest } = appointment;
+  const {
+    _id,
+    patientPhoneNumber,
+    reasonForVisit,
+    medicalHistory,
+    ...rest
+  } = appointment;
   const view: AppointmentView = {
     ...rest,
     _id,
     // Appointments created before payment tracking have no stored value.
     paymentStatus: rest.paymentStatus ?? "unpaid",
+    patientPhoneNumber: toNullableString(patientPhoneNumber),
+    // Legacy appointments stored the visit reason in `notes`.
+    reasonForVisit:
+      toNullableString(reasonForVisit) ?? toNullableString(rest.notes),
+    medicalHistory: Array.isArray(medicalHistory) ? medicalHistory : [],
     doctor,
   };
   if (patient) view.patient = patient;
@@ -540,14 +551,25 @@ export const createAppointment = async (
     consultationFeeBDT: slot.consultationFeeBDT,
     status: "pending",
     paymentStatus: "unpaid",
+    patientPhoneNumber: payload.patientPhoneNumber,
+    reasonForVisit: payload.reasonForVisit,
     createdAt: now,
     updatedAt: now,
   };
   if (slot.clinicAffiliation !== undefined) {
     doc.clinicAffiliation = slot.clinicAffiliation;
   }
-  if (payload.notes !== undefined) {
-    doc.notes = payload.notes;
+  if (payload.medicalHistory && payload.medicalHistory.length > 0) {
+    doc.medicalHistory = payload.medicalHistory.map((document) => ({
+      url: document.url,
+      ...(document.fileName !== undefined
+        ? { fileName: document.fileName }
+        : {}),
+      ...(document.mimeType !== undefined
+        ? { mimeType: document.mimeType }
+        : {}),
+      uploadedAt: now,
+    }));
   }
 
   try {
@@ -595,6 +617,7 @@ export const listMyAppointments = async (
     const doctorIds = await resolveDoctorIdsMatchingSearch(db, query.search);
     filter.$or = [
       { doctorId: { $in: doctorIds } },
+      { reasonForVisit: pattern },
       { notes: pattern },
     ];
   }
@@ -636,6 +659,8 @@ export const listDoctorAppointments = async (
     );
     filter.$or = [
       { patientUserId: { $in: patientUserIds } },
+      { patientPhoneNumber: pattern },
+      { reasonForVisit: pattern },
       { notes: pattern },
     ];
   }
