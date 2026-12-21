@@ -22,12 +22,15 @@ export const appointmentIndexes: IndexDescription[] = [
     name: "idx_appointments_patient_createdAt",
   },
   {
-    // Database-level backstop for double-booking: at most one Confirmed
-    // appointment can exist for the same doctor, date and start time.
+    // Database-level backstop for double-booking: at most one active
+    // (pending or in-progress) appointment can exist for the same doctor,
+    // date and start time.
     key: { doctorId: 1, date: 1, startTime: 1 },
     unique: true,
-    partialFilterExpression: { status: "confirmed" },
-    name: "uniq_appointments_confirmed_doctor_time",
+    partialFilterExpression: {
+      status: { $in: ["pending", "in-progress"] },
+    },
+    name: "uniq_appointments_active_doctor_time",
   },
 ];
 

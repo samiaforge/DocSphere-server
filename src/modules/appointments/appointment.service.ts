@@ -66,16 +66,14 @@ type BetterAuthUserRecord = {
 };
 
 /**
- * Operator-side status transitions. Payment integration will later own the
- * `pending -> confirmed` step; until then the treating doctor confirms a
- * booking from the patient queue.
+ * Operator-side status transitions. Appointments move forward only:
+ * `pending -> in-progress -> completed`. `cancelled` is terminal.
  */
 const OPERATOR_STATUS_TRANSITIONS: Record<
   AppointmentStatus,
   AppointmentStatus[]
 > = {
-  pending: ["confirmed"],
-  confirmed: ["in-progress"],
+  pending: ["in-progress"],
   "in-progress": ["completed"],
   completed: [],
   cancelled: [],
@@ -373,7 +371,7 @@ const buildAppointmentViews = async (
  *
  * Double-booking is prevented in three layers:
  * 1. The slot must still be `available`.
- * 2. No active appointment (including `confirmed`) may exist for the same
+ * 2. No active appointment (pending or in-progress) may exist for the same
  *    doctor, date and overlapping time range.
  * 3. The slot is reserved with an atomic conditional update before the
  *    appointment is inserted, so concurrent requests cannot both win.
@@ -404,7 +402,7 @@ export const createAppointment = async (
   }
 
   // Explicit double-booking guard: same doctor, date and overlapping time
-  // slot with an active status (Confirmed is always included).
+  // slot with an active status.
   const conflictingAppointment = await appointments.findOne(
     {
       doctorId: slot.doctorId,
@@ -587,7 +585,8 @@ export const updateAppointmentStatus = async (
     );
   }
 
-  const allowedNextStatuses = OPERATOR_STATUS_TRANSITIONS[appointment.status];
+  const allowedNextStatuses =
+    OPERATOR_STATUS_TRANSITIONS[appointment.status] ?? [];
   if (!allowedNextStatuses.includes(payload.status)) {
     throw new AppointmentServiceError(
       409,

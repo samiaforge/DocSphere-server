@@ -23,7 +23,7 @@ export interface AppointmentListQuery {
 
 export type OperatorAppointmentStatus = Extract<
   AppointmentStatus,
-  "confirmed" | "in-progress" | "completed"
+  "in-progress" | "completed"
 >;
 
 export interface AppointmentStatusPayload {
@@ -31,7 +31,6 @@ export interface AppointmentStatusPayload {
 }
 
 export const OPERATOR_UPDATABLE_STATUSES = [
-  "confirmed",
   "in-progress",
   "completed",
 ] as const;

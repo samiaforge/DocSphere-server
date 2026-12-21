@@ -3,7 +3,6 @@ import type { SlotMode } from "../slot/slot.interface.ts";
 
 export const APPOINTMENT_STATUSES = [
   "pending",
-  "confirmed",
   "in-progress",
   "completed",
   "cancelled",
@@ -13,13 +12,11 @@ export type AppointmentStatus = (typeof APPOINTMENT_STATUSES)[number];
 
 /**
  * Statuses that hold a consultation slot. A new booking must not collide with
- * any of these; `confirmed` is explicitly included per the double-booking
- * requirement, and `pending`/`in-progress` are included so an unpaid or active
- * booking cannot be double-sold before or after payment.
+ * any of these; both `pending` and `in-progress` appointments reserve the slot
+ * until the consultation is completed.
  */
 export const ACTIVE_APPOINTMENT_STATUSES = [
   "pending",
-  "confirmed",
   "in-progress",
 ] as const;
 

@@ -37,7 +37,7 @@ appointmentRouter.get(
   listDoctorAppointments,
 );
 
-// Operator progresses an appointment: pending -> confirmed -> in-progress -> completed.
+// Operator progresses an appointment: pending -> in-progress -> completed.
 appointmentRouter.patch(
   "/:id/status",
   authenticate,
