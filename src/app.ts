@@ -1,5 +1,4 @@
-
-import express, {
+﻿import express, {
   type Express,
   type NextFunction,
   type Request,
@@ -29,6 +28,8 @@ app.use((req: Request, res: Response, next: NextFunction) => {
 });
 
 app.use(express.json());
+// SSLCommerz redirect callbacks are posted as application/x-www-form-urlencoded.
+app.use(express.urlencoded({ extended: false }));
 
 app.get("/", (req: Request, res: Response) => {
   res.send("Hello DocSphere!");

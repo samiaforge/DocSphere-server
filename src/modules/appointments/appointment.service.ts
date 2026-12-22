@@ -455,8 +455,9 @@ const toPatientActions = (
 const buildPatientAppointmentViews = async (
   db: Db,
   appointments: Array<WithId<Appointment>>,
+  options: { includePatient?: boolean } = {},
 ): Promise<PatientAppointmentView[]> => {
-  const views = await buildAppointmentViews(db, appointments);
+  const views = await buildAppointmentViews(db, appointments, options);
 
   return appointments.map((appointment, index) => {
     const meetingUrl = toMeetingUrl(appointment);
@@ -638,6 +639,39 @@ export const listMyAppointments = async (
     data: await buildPatientAppointmentViews(db, appointments),
     meta: buildMeta(query.page, query.limit, total),
   };
+};
+
+/**
+ * Fetches one appointment owned by the authenticated patient, including the
+ * joined patient and doctor display data needed for the payment summary.
+ * Non-owned or non-existent appointments are reported as 404 so a patient
+ * cannot probe another patient's booking.
+ */
+export const getMyAppointmentById = async (
+  db: Db,
+  authenticatedUserId: string | ObjectId,
+  appointmentId: ObjectId,
+): Promise<PatientAppointmentView> => {
+  const patientUserId = toObjectId(
+    authenticatedUserId,
+    "authenticated user id",
+  );
+  const appointment = await getAppointmentCollection(db).findOne({
+    _id: appointmentId,
+    patientUserId,
+  });
+  if (!appointment) {
+    throw new AppointmentServiceError(
+      404,
+      "NOT_FOUND",
+      "Appointment not found.",
+    );
+  }
+
+  const [view] = await buildPatientAppointmentViews(db, [appointment], {
+    includePatient: true,
+  });
+  return view;
 };
 
 export const listDoctorAppointments = async (

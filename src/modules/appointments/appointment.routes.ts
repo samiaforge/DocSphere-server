@@ -6,6 +6,7 @@ import {
 import {
   cancelMyAppointment,
   createAppointment,
+  getMyAppointmentById,
   listDoctorAppointments,
   listMyAppointments,
   payAppointment,
@@ -36,6 +37,14 @@ appointmentRouter.get(
   authenticate,
   authorizeRoles("operator"),
   listDoctorAppointments,
+);
+
+// Single appointment owned by the authenticated patient (after static paths).
+appointmentRouter.get(
+  "/:id",
+  authenticate,
+  authorizeRoles("user"),
+  getMyAppointmentById,
 );
 
 // Operator progresses an appointment: pending -> in-progress -> completed.
