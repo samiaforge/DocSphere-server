@@ -1,32 +1,18 @@
 import app from "./app.js";
-import { connectToMongoDB } from "./config/db.js";
-import { ensureAppointmentIndexes } from "./modules/appointments/appointment.model.js";
-import { seedDepartments } from "./modules/department/department.seed.js";
-import { ensurePaymentIndexes } from "./modules/payments/payment.model.js";
-import { ensureSavedSpecialistIndexes } from "./modules/saved-specialists/saved-specialist.model.js";
-import { ensureSlotIndexes } from "./modules/slot/slot.model.js";
+import { ensureDatabase } from "./config/bootstrap.js";
+import { logError, logEvent } from "./utils/logger.js";
 
 const PORT = process.env.PORT || 5000;
 
 async function startServer() {
   try {
-    const client = await connectToMongoDB();
-
-    const database = client.db("docspheredb");
-
-    app.locals.db = database;
-
-    await seedDepartments(database);
-    await ensureSlotIndexes(database);
-    await ensureAppointmentIndexes(database);
-    await ensurePaymentIndexes(database);
-    await ensureSavedSpecialistIndexes(database);
+    await ensureDatabase(app);
 
     app.listen(PORT, () => {
-      console.log(`DocSphere server running on port ${PORT}`);
+      logEvent("info", "server.listening", { port: Number(PORT) });
     });
   } catch (error) {
-    console.error("Failed to start server:", error);
+    logError("server.start.failed", error);
     process.exit(1);
   }
 }

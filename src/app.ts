@@ -6,6 +6,8 @@
 } from "express";
 
 import apiRouter from "./routes/index.js";
+import { ensureDatabase } from "./config/bootstrap.js";
+import { logError } from "./utils/logger.js";
 
 const app: Express = express();
 
@@ -35,7 +37,25 @@ app.get("/", (req: Request, res: Response) => {
   res.send("Hello DocSphere!");
 });
 
-// API routes
+// API routes. The database is initialized lazily here so serverless
+// deployments (which only load this app, not server.ts) still have a
+// connection before controllers run.
+app.use("/api", async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    await ensureDatabase(app);
+    next();
+  } catch (error) {
+    logError("api.database_unavailable", error, {
+      method: req.method,
+      path: req.originalUrl.split("?")[0],
+    });
+    res.status(503).json({
+      success: false,
+      message: "Database connection is not available.",
+    });
+  }
+});
+
 app.use("/api", apiRouter);
 
 export default app;

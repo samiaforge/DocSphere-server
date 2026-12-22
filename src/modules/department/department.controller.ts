@@ -13,6 +13,12 @@ import {
   parseDepartmentIdParam,
   parseDepartmentUpdatePayload,
 } from "./department.validation.js";
+import { logError } from "../../utils/logger.js";
+
+const requestContext = (req: Request) => ({
+  method: req.method,
+  path: req.originalUrl.split("?")[0],
+});
 
 const getDb = (req: Request): Db => {
   const db = req.app.locals.db as Db | undefined;
@@ -41,7 +47,11 @@ const sendError = (
   return res.status(statusCode).json(body);
 };
 
-const handleDepartmentError = (res: Response, error: unknown) => {
+const handleDepartmentError = (
+  req: Request,
+  res: Response,
+  error: unknown,
+) => {
   if (error instanceof DepartmentServiceError) {
     if (error.code === "VALIDATION_ERROR") {
       const details = Array.isArray(error.details)
@@ -54,7 +64,7 @@ const handleDepartmentError = (res: Response, error: unknown) => {
     return sendError(res, error.statusCode, error.message);
   }
 
-  console.error("Department admin error:", error);
+  logError("api.departments.request.failed", error, requestContext(req));
   // Do not expose internal errors or stack traces.
   return sendError(res, 500, "Internal server error.");
 };
@@ -74,7 +84,7 @@ export const listDepartments = async (
       data: departments,
     });
   } catch (error) {
-    console.error("List departments error:", error);
+    logError("api.departments.list.failed", error, requestContext(req));
 
     res.status(500).json({
       success: false,
@@ -98,7 +108,7 @@ export const listAdminDepartments = async (
       data: departments,
     });
   } catch (error) {
-    handleDepartmentError(res, error);
+    handleDepartmentError(req, res, error);
   }
 };
 
@@ -122,7 +132,7 @@ export const createDepartment = async (
       data: department,
     });
   } catch (error) {
-    handleDepartmentError(res, error);
+    handleDepartmentError(req, res, error);
   }
 };
 
@@ -156,7 +166,7 @@ export const updateDepartment = async (
       data: department,
     });
   } catch (error) {
-    handleDepartmentError(res, error);
+    handleDepartmentError(req, res, error);
   }
 };
 
@@ -180,6 +190,6 @@ export const deleteDepartment = async (
       data: department,
     });
   } catch (error) {
-    handleDepartmentError(res, error);
+    handleDepartmentError(req, res, error);
   }
 };

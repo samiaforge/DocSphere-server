@@ -1,6 +1,7 @@
 
 import type { Db } from "mongodb";
 import { getDepartmentCollection } from "./department.model.js";
+import { logEvent } from "../../utils/logger.js";
 
 const departments = [
   {
@@ -86,5 +87,7 @@ export const seedDepartments = async (db: Db): Promise<void> => {
     );
   }
 
-  console.log("Department seed completed.");
+  logEvent("info", "database.seed.departments.completed", {
+    departments: departments.length,
+  });
 };
