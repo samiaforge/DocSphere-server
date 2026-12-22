@@ -719,6 +719,64 @@ export const listDoctorAppointments = async (
   };
 };
 
+/**
+ * Platform-wide appointment listing for the Admin Dashboard. Matches patient
+ * name/email and doctor name/department, and includes both joined summaries.
+ */
+export const listAllAppointmentsForAdmin = async (
+  db: Db,
+  query: AppointmentListQuery,
+): Promise<AppointmentListResult> => {
+  const collection = getAppointmentCollection(db);
+
+  const filter: Filter<Appointment> = {};
+  if (query.status) filter.status = query.status;
+  if (query.date) filter.date = query.date;
+  if (query.search) {
+    const pattern = new RegExp(escapeRegExp(query.search), "i");
+    const [patientUserIds, doctorIdsByName, doctorsByDepartment] =
+      await Promise.all([
+        resolvePatientUserIdsMatchingSearch(db, query.search),
+        resolveDoctorIdsMatchingSearch(db, query.search),
+        getDoctorProfileCollection(db)
+          .find({ department: pattern }, { projection: { _id: 1 } })
+          .toArray(),
+      ]);
+
+    const doctorIds = new Map<string, ObjectId>();
+    for (const doctorId of doctorIdsByName) {
+      doctorIds.set(doctorId.toHexString(), doctorId);
+    }
+    for (const doctor of doctorsByDepartment) {
+      doctorIds.set(doctor._id.toHexString(), doctor._id);
+    }
+
+    filter.$or = [
+      { patientUserId: { $in: patientUserIds } },
+      { doctorId: { $in: [...doctorIds.values()] } },
+    ];
+  }
+
+  const skip = (query.page - 1) * query.limit;
+
+  const [total, appointments] = await Promise.all([
+    collection.countDocuments(filter),
+    collection
+      .find(filter)
+      .sort({ createdAt: -1, _id: -1 })
+      .skip(skip)
+      .limit(query.limit)
+      .toArray(),
+  ]);
+
+  return {
+    data: await buildAppointmentViews(db, appointments, {
+      includePatient: true,
+    }),
+    meta: buildMeta(query.page, query.limit, total),
+  };
+};
+
 export const updateAppointmentStatus = async (
   db: Db,
   authenticatedUserId: string | ObjectId,

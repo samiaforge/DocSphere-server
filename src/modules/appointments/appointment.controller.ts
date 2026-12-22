@@ -5,6 +5,7 @@ import {
   cancelMyAppointment as cancelMyAppointmentService,
   createAppointment as createAppointmentService,
   getMyAppointmentById as getMyAppointmentByIdService,
+  listAllAppointmentsForAdmin as listAllAppointmentsForAdminService,
   listDoctorAppointments as listDoctorAppointmentsService,
   listMyAppointments as listMyAppointmentsService,
   payAppointment as payAppointmentService,
@@ -202,6 +203,40 @@ export const listDoctorAppointments = async (req: Request, res: Response) => {
       user.id,
       parsed.data,
     );
+    return sendSuccess(
+      res,
+      200,
+      "Appointments fetched successfully.",
+      result.data,
+      result.meta,
+    );
+  } catch (error) {
+    return handleControllerError(res, error);
+  }
+};
+
+export const listAdminAppointments = async (req: Request, res: Response) => {
+  try {
+    const user = req.user;
+    if (!user) {
+      return sendError(res, 401, "Authentication required.");
+    }
+
+    if (user.role !== "admin") {
+      return sendError(res, 403, "Only administrators can view all appointments.");
+    }
+
+    const parsed = parseAppointmentListQuery(req.query);
+    if (!parsed.ok) {
+      return sendError(res, 400, "Invalid appointment query.", parsed.errors);
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const result = await listAllAppointmentsForAdminService(db, parsed.data);
     return sendSuccess(
       res,
       200,

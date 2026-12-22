@@ -7,6 +7,7 @@ import {
   cancelMyAppointment,
   createAppointment,
   getMyAppointmentById,
+  listAdminAppointments,
   listDoctorAppointments,
   listMyAppointments,
   payAppointment,
@@ -37,6 +38,14 @@ appointmentRouter.get(
   authenticate,
   authorizeRoles("operator"),
   listDoctorAppointments,
+);
+
+// Admin booking oversight across all doctors and patients.
+appointmentRouter.get(
+  "/admin",
+  authenticate,
+  authorizeRoles("admin"),
+  listAdminAppointments,
 );
 
 // Single appointment owned by the authenticated patient (after static paths).

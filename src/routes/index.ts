@@ -9,6 +9,7 @@ import paymentRouter from "../modules/payments/payment.routes.js";
 import savedSpecialistRouter from "../modules/saved-specialists/saved-specialist.routes.js";
 import slotRouter from "../modules/slot/slot.routes.js";
 import uploadRouter from "../modules/upload/upload.routes.js";
+import { chatRouter } from "../modules/chat/chat.routes.ts";
 
 const router = Router();
 
@@ -21,5 +22,7 @@ router.use("/appointments", appointmentRouter);
 router.use("/payments", paymentRouter);
 router.use("/saved-specialists", savedSpecialistRouter);
 router.use("/uploads", uploadRouter);
+router.use("/chats", chatRouter);
+
 
 export default router;
