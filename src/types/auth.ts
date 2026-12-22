@@ -12,3 +12,18 @@ export type AuthenticatedUser = {
 export const isUserRole = (value: unknown): value is UserRole =>
   typeof value === "string" &&
   USER_ROLES.some((role) => role === value);
+
+/**
+ * Express request identity set by the `authenticate` middleware after the
+ * Bearer JWT has been verified. Declared in this module (which the middleware
+ * and controllers already import) rather than in an ambient `.d.ts`, so the
+ * augmentation is always part of the compilation, regardless of how
+ * `include` resolves declaration files.
+ */
+declare global {
+  namespace Express {
+    interface Request {
+      user?: AuthenticatedUser;
+    }
+  }
+}

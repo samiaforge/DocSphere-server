@@ -1,6 +1,9 @@
 ﻿import { randomUUID } from "node:crypto";
 import { Long, ObjectId, type Db, type Filter, type WithId } from "mongodb";
-import SSLCommerzPayment, { type SSLCommerzInitData } from "sslcommerz-lts";
+import {
+  SSLCommerzPayment,
+  type SSLCommerzInitData,
+} from "./sslcommerz.ts";
 import type { AuthenticatedUser } from "../../types/auth.js";
 import { getBetterAuthUserCollection } from "../admin/admin.model.js";
 import type { Appointment } from "../appointments/appointment.interface.ts";
