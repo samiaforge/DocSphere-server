@@ -67,7 +67,9 @@ export interface PaymentCallbackResult {
 
 type PaymentFailureStatus = "failed" | "cancelled";
 
-const FRONTEND_BASE_URL_FALLBACK = "http://localhost:3000";
+/** Local-development fallbacks. Deployed environments must configure URLs. */
+const LOCAL_FRONTEND_URL = "http://localhost:3000";
+const LOCAL_BACKEND_PORT_FALLBACK = "5000";
 
 const buildMeta = (
   page: number,
@@ -227,20 +229,85 @@ const getSslCommerzConfig = (): {
   };
 };
 
-const getCallbackBaseUrl = (): string => {
-  const explicit =
-    process.env.PAYMENT_CALLBACK_BASE_URL?.trim() ||
-    process.env.BACKEND_URL?.trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
-  const port = process.env.PORT?.trim() || "5000";
-  return `http://localhost:${port}`;
+/**
+ * True in deployed environments. Vercel sets NODE_ENV=production, but the
+ * VERCEL flag is also checked so the guard holds if NODE_ENV is overridden.
+ */
+const isProduction = (): boolean =>
+  process.env.NODE_ENV?.trim().toLowerCase() === "production" ||
+  Boolean(process.env.VERCEL);
+
+const isLocalhostUrl = (value: string): boolean => {
+  try {
+    const hostname = new URL(value).hostname.toLowerCase();
+    return (
+      hostname === "localhost" ||
+      hostname === "127.0.0.1" ||
+      hostname === "::1" ||
+      hostname.endsWith(".localhost")
+    );
+  } catch {
+    return false;
+  }
 };
 
-const getFrontendBaseUrl = (): string => {
-  const explicit = process.env.FRONTEND_URL?.trim() || process.env.CLIENT_URL?.trim();
-  if (explicit) return explicit.replace(/\/+$/, "");
-  return FRONTEND_BASE_URL_FALLBACK;
+/**
+ * Resolves a public base URL from the first configured environment variable.
+ * Localhost is only allowed as a development fallback: in production a
+ * missing or localhost value is a configuration error rather than a URL the
+ * payment gateway can never reach.
+ */
+const resolveBaseUrl = (
+  keys: string[],
+  label: string,
+  devFallback: string,
+): string => {
+  let configured: string | null = null;
+  for (const key of keys) {
+    const value = process.env[key]?.trim();
+    if (value) {
+      configured = value.replace(/\/+$/, "");
+      break;
+    }
+  }
+
+  if (configured) {
+    if (isProduction() && isLocalhostUrl(configured)) {
+      throw new PaymentServiceError(
+        500,
+        "INTERNAL_ERROR",
+        `${label} points to localhost in production. Set ${keys[0]} to the deployed URL.`,
+      );
+    }
+    return configured;
+  }
+
+  if (isProduction()) {
+    throw new PaymentServiceError(
+      500,
+      "INTERNAL_ERROR",
+      `${label} is not configured. Set ${keys[0]} to the deployed URL.`,
+    );
+  }
+
+  return devFallback;
 };
+
+/** Base URL SSLCommerz posts success/fail/cancel/IPN callbacks to. */
+const getCallbackBaseUrl = (): string =>
+  resolveBaseUrl(
+    ["PAYMENT_CALLBACK_BASE_URL", "BACKEND_URL"],
+    "Payment callback base URL",
+    `http://localhost:${process.env.PORT?.trim() || LOCAL_BACKEND_PORT_FALLBACK}`,
+  );
+
+/** Base URL patients are redirected to after a gateway callback. */
+const getFrontendBaseUrl = (): string =>
+  resolveBaseUrl(
+    ["FRONTEND_URL", "CLIENT_URL"],
+    "Frontend base URL",
+    LOCAL_FRONTEND_URL,
+  );
 
 export const getPaymentResultRedirectUrl = (args: {
   outcome: "success" | "fail" | "cancel";
@@ -836,4 +903,27 @@ export const handlePaymentCancelCallback = async (
     gatewayStatus: "CANCELLED",
   });
   return buildCallbackResult(updated, "cancel", updated.status !== "cancelled");
+};
+
+/**
+ * IPN callback: SSLCommerz notifies the server directly (no browser redirect).
+ * Successful notifications go through the same Order Validation path as
+ * `/success`; failed or cancelled ones reuse the fail/cancel transitions.
+ */
+export const handlePaymentIpnCallback = async (
+  db: Db,
+  payload: { transactionId: string; providerValidationId?: string; providerTransactionId?: string },
+  gatewayStatus?: string,
+): Promise<PaymentCallbackResult> => {
+  const status = gatewayStatus?.trim().toUpperCase() ?? "";
+
+  if (status === "FAILED" || status === "UNATTEMPTED" || status === "EXPIRED") {
+    return handlePaymentFailCallback(db, payload);
+  }
+  if (status === "CANCELLED") {
+    return handlePaymentCancelCallback(db, payload);
+  }
+
+  // VALID (or an omitted status): require val_id and validate with SSLCommerz.
+  return handlePaymentSuccessCallback(db, payload);
 };

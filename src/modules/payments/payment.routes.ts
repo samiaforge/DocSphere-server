@@ -7,6 +7,7 @@ import {
   getPaymentById,
   handlePaymentCancel,
   handlePaymentFail,
+  handlePaymentIpn,
   handlePaymentSuccess,
   initiatePayment,
   listPayments,
@@ -37,6 +38,9 @@ paymentRouter.post("/fail", handlePaymentFail);
 paymentRouter.get("/fail", handlePaymentFail);
 paymentRouter.post("/cancel", handlePaymentCancel);
 paymentRouter.get("/cancel", handlePaymentCancel);
+
+// SSLCommerz IPN (server-to-server notification, POST only, must answer 200).
+paymentRouter.post("/ipn", handlePaymentIpn);
 
 // Single payment receipt lookup (patient owner or admin).
 paymentRouter.get(

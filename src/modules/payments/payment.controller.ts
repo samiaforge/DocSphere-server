@@ -5,6 +5,7 @@ import {
   getPaymentResultRedirectUrl,
   handlePaymentCancelCallback,
   handlePaymentFailCallback,
+  handlePaymentIpnCallback,
   handlePaymentSuccessCallback,
   initializePaymentSession as initializePaymentSessionService,
   listPayments as listPaymentsService,
@@ -89,7 +90,15 @@ const redirectToPaymentResult = (
   res: Response,
   args: { outcome: "success" | "fail" | "cancel"; appointmentId?: string | null; reason?: string | null },
 ) => {
-  return res.redirect(303, getPaymentResultRedirectUrl(args));
+  let target: string;
+  try {
+    target = getPaymentResultRedirectUrl(args);
+  } catch {
+    // Do not send the patient to a localhost URL when the frontend URL is
+    // missing in production; surface the misconfiguration instead.
+    return sendError(res, 500, "Payment result redirect is not configured.");
+  }
+  return res.redirect(303, target);
 };
 
 export const listPayments = async (req: Request, res: Response) => {
@@ -270,5 +279,43 @@ export const handlePaymentCancel = async (req: Request, res: Response) => {
       return redirectToPaymentResult(res, { outcome: "cancel", reason: "not_found" });
     }
     return redirectToPaymentResult(res, { outcome: "cancel", reason: "server_error" });
+  }
+};
+
+/**
+ * SSLCommerz IPN callback (server-to-server). Unlike the browser redirects it
+ * must answer with HTTP 200 instead of a redirect. Payment state only changes
+ * through the same validation/verification path as the success callback.
+ */
+export const handlePaymentIpn = async (req: Request, res: Response) => {
+  const source = getCallbackSource(req) as Record<string, unknown>;
+  const parsed = parsePaymentCallbackPayload(source);
+
+  // A malformed notification cannot be fixed by retrying; acknowledge it.
+  if (!parsed.ok) {
+    return res.status(200).type("text/plain").send("IPN acknowledged.");
+  }
+
+  const gatewayStatus =
+    typeof source.status === "string" ? source.status : undefined;
+
+  try {
+    const db = getDb(req);
+    if (!db) {
+      return res.status(500).type("text/plain").send("Database unavailable.");
+    }
+
+    await handlePaymentIpnCallback(db, parsed.data, gatewayStatus);
+    return res.status(200).type("text/plain").send("IPN received.");
+  } catch (error) {
+    if (error instanceof PaymentServiceError) {
+      if (error.statusCode >= 500) {
+        // Transient gateway/database/configuration problem: ask for a retry.
+        return res.status(502).type("text/plain").send("IPN retry requested.");
+      }
+      // Invalid, conflicting or unknown transaction: retrying cannot help.
+      return res.status(200).type("text/plain").send("IPN acknowledged.");
+    }
+    return res.status(500).type("text/plain").send("IPN error.");
   }
 };
