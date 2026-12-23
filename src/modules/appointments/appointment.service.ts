@@ -1,4 +1,10 @@
-import { ObjectId, type Db, type Filter, type WithId } from "mongodb";
+import {
+  ObjectId,
+  type AnyBulkWriteOperation,
+  type Db,
+  type Filter,
+  type WithId,
+} from "mongodb";
 import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
 import { getSlotCollection } from "../slot/slot.model.ts";
 import {
@@ -674,12 +680,127 @@ export const getMyAppointmentById = async (
   return view;
 };
 
+const DHAKA_TIME_ZONE = "Asia/Dhaka";
+
+/**
+ * Forward-only order of appointment statuses. Automatic time-based
+ * synchronization must never move an appointment backwards (for example from
+ * `completed` back to `in-progress`).
+ */
+const APPOINTMENT_STATUS_ORDER: Record<AppointmentStatus, number> = {
+  pending: 0,
+  "in-progress": 1,
+  completed: 2,
+  cancelled: 3,
+};
+
+const dhakaClockFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: DHAKA_TIME_ZONE,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/**
+ * Current wall-clock minute in `Asia/Dhaka` as a sortable `YYYY-MM-DD HH:mm`
+ * key. Appointment dates and times use the same zero-padded format, so string
+ * comparison is chronological without hard-coding a UTC offset.
+ */
+const toDhakaMinuteKey = (moment: Date): string => {
+  const parts = dhakaClockFormatter.formatToParts(moment);
+  const valueOf = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? "00";
+
+  return `${valueOf("year")}-${valueOf("month")}-${valueOf("day")} ${valueOf("hour")}:${valueOf("minute")}`;
+};
+
+/**
+ * Status implied by the booked slot clock:
+ * - before `startTime`: `pending`
+ * - from `startTime` until `endTime`: `in-progress`
+ * - at or after `endTime`: `completed`
+ */
+const resolveTimeBasedStatus = (
+  appointment: Pick<Appointment, "date" | "startTime" | "endTime">,
+  nowMinuteKey: string,
+): AppointmentStatus => {
+  const startKey = `${appointment.date} ${appointment.startTime}`;
+  const endKey = `${appointment.date} ${appointment.endTime}`;
+
+  if (nowMinuteKey >= endKey) return "completed";
+  if (nowMinuteKey >= startKey) return "in-progress";
+  return "pending";
+};
+
+/**
+ * Persists time-based status transitions for an operator's booked
+ * appointments. Runs every time the patient queue is fetched so stored
+ * statuses always match the real slot clock.
+ *
+ * Only active (`pending`/`in-progress`) appointments are loaded, so cancelled
+ * and already completed appointments are never modified. Each write is
+ * conditional on the status that was read and only advances forward, which
+ * makes repeated or concurrent queue fetches idempotent.
+ */
+const syncBookedAppointmentStatuses = async (
+  db: Db,
+  doctorId: ObjectId,
+  now: Date = new Date(),
+): Promise<void> => {
+  const collection = getAppointmentCollection(db);
+
+  const appointments = await collection
+    .find(
+      { doctorId, status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] } },
+      { projection: { _id: 1, date: 1, startTime: 1, endTime: 1, status: 1 } },
+    )
+    .toArray();
+
+  if (appointments.length === 0) return;
+
+  const nowMinuteKey = toDhakaMinuteKey(now);
+  const operations: AnyBulkWriteOperation<Appointment>[] = [];
+
+  for (const appointment of appointments) {
+    const nextStatus = resolveTimeBasedStatus(appointment, nowMinuteKey);
+
+    if (
+      APPOINTMENT_STATUS_ORDER[nextStatus] <=
+      APPOINTMENT_STATUS_ORDER[appointment.status]
+    ) {
+      continue;
+    }
+
+    operations.push({
+      updateOne: {
+        filter: {
+          _id: appointment._id,
+          doctorId,
+          status: appointment.status,
+        },
+        update: { $set: { status: nextStatus, updatedAt: now } },
+      },
+    });
+  }
+
+  if (operations.length === 0) return;
+
+  await collection.bulkWrite(operations, { ordered: false });
+};
+
 export const listDoctorAppointments = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
   query: AppointmentListQuery,
 ): Promise<AppointmentListResult> => {
   const doctorId = await resolveOperatorDoctorId(db, authenticatedUserId);
+
+  // Keep the queue in sync with the real slot clock before reading rows.
+  await syncBookedAppointmentStatuses(db, doctorId);
+
   const collection = getAppointmentCollection(db);
 
   const filter: Filter<Appointment> = { doctorId };

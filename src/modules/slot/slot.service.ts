@@ -254,12 +254,96 @@ export const createSlot = async (
   return { _id: result.insertedId, ...doc };
 };
 
+const DHAKA_TIME_ZONE = "Asia/Dhaka";
+
+const dhakaClockFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: DHAKA_TIME_ZONE,
+  hourCycle: "h23",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+});
+
+/**
+ * Current wall-clock minute in `Asia/Dhaka` as a sortable `YYYY-MM-DD HH:mm`
+ * key. Slot dates and times use the same zero-padded format, so string
+ * comparison is chronological without hard-coding a UTC offset.
+ */
+const toDhakaMinuteKey = (moment: Date): string => {
+  const parts = dhakaClockFormatter.formatToParts(moment);
+  const valueOf = (type: Intl.DateTimeFormatPartTypes): string =>
+    parts.find((part) => part.type === type)?.value ?? "00";
+
+  return `${valueOf("year")}-${valueOf("month")}-${valueOf("day")} ${valueOf("hour")}:${valueOf("minute")}`;
+};
+
+/**
+ * Cancels available slots whose end time has already passed.
+ *
+ * A slot is only expired when it is still `available` and no appointment
+ * references it. Booked slots and slots linked to any existing appointment
+ * (even a cancelled one) are never touched. Each write is conditional on the
+ * slot still being available, which keeps repeated or concurrent
+ * synchronizations idempotent and race-safe with new bookings.
+ */
+const cancelExpiredUnbookedSlots = async (
+  db: Db,
+  doctorId: ObjectId,
+  now: Date = new Date(),
+): Promise<void> => {
+  const collection = getSlotCollection(db);
+
+  const availableSlots = await collection
+    .find(
+      { doctorId, status: "available" },
+      { projection: { _id: 1, date: 1, endTime: 1 } },
+    )
+    .toArray();
+
+  if (availableSlots.length === 0) return;
+
+  const nowMinuteKey = toDhakaMinuteKey(now);
+  const expiredSlotIds = availableSlots
+    .filter((slot) => nowMinuteKey >= `${slot.date} ${slot.endTime}`)
+    .map((slot) => slot._id);
+
+  if (expiredSlotIds.length === 0) return;
+
+  const linkedSlotIds = await getAppointmentCollection(db).distinct("slotId", {
+    slotId: { $in: expiredSlotIds },
+  });
+
+  const linked = new Set(linkedSlotIds.map((slotId) => slotId.toString()));
+  const cancellableSlotIds = expiredSlotIds.filter(
+    (slotId) => !linked.has(slotId.toString()),
+  );
+
+  if (cancellableSlotIds.length === 0) return;
+
+  await collection.bulkWrite(
+    cancellableSlotIds.map((slotId) => ({
+      updateOne: {
+        filter: { _id: slotId, doctorId, status: "available" },
+        update: { $set: { status: "cancelled", updatedAt: now } },
+      },
+    })),
+    { ordered: false },
+  );
+};
+
 export const listMySlots = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
   query: SlotListQuery,
 ): Promise<SlotListResult<ConsultationSlot>> => {
   const doctor = await resolveOperatorDoctor(db, authenticatedUserId);
+
+  // Expire past unbooked slots before listing so the operator always sees
+  // the current availability state.
+  await cancelExpiredUnbookedSlots(db, doctor.doctorId);
+
   const collection = getSlotCollection(db);
 
   const filter: Filter<ConsultationSlot> = { doctorId: doctor.doctorId };
