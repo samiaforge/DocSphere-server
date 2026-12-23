@@ -7,6 +7,9 @@ import departmentRouter, {
   departmentAdminRouter,
 } from "../modules/department/department.routes.js";
 import paymentRouter from "../modules/payments/payment.routes.js";
+import reviewRouter, {
+  specialistReviewRouter,
+} from "../modules/reviews/review.routes.js";
 import savedSpecialistRouter from "../modules/saved-specialists/saved-specialist.routes.js";
 import slotRouter from "../modules/slot/slot.routes.js";
 import uploadRouter from "../modules/upload/upload.routes.js";
@@ -17,11 +20,13 @@ const router = Router();
 router.use("/admin/departments", departmentAdminRouter);
 router.use("/admin", adminRouter);
 router.use("/specialists", doctorRouter);
+router.use("/specialists", specialistReviewRouter);
 router.use("/departments", departmentRouter);
 router.use("/slots", slotRouter);
 router.use("/appointments", appointmentRouter);
 router.use("/analytics", analyticsRouter);
 router.use("/payments", paymentRouter);
+router.use("/reviews", reviewRouter);
 router.use("/saved-specialists", savedSpecialistRouter);
 router.use("/uploads", uploadRouter);
 router.use("/chats", chatRouter);

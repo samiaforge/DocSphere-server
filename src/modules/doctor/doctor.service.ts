@@ -7,6 +7,8 @@ import type {
 } from "./doctor.interface.ts";
 import { getDoctorProfileCollection } from "./doctor.model.ts";
 import { listActiveDepartmentNames } from "../department/department.service.ts";
+import type { DoctorRatingSummary } from "../reviews/review.interface.ts";
+import { getDoctorRatingSummary } from "../reviews/review.service.ts";
 import {
   isDoctorProfileComplete,
   type DoctorListQuery,
@@ -501,7 +503,7 @@ export const listPublicDoctors = async (
 export const getPublicDoctorById = async (
   db: Db,
   doctorId: ObjectId,
-): Promise<DoctorPublicListItem> => {
+): Promise<DoctorPublicListItem & DoctorRatingSummary> => {
   const doc = await getDoctorProfileCollection(db).findOne(
     {
       _id: doctorId,
@@ -524,6 +526,7 @@ export const getPublicDoctorById = async (
     db,
     userId instanceof ObjectId ? [userId] : [],
   );
+  const ratingSummary = await getDoctorRatingSummary(db, doctorId);
 
   return {
     ...publicProfile,
@@ -531,5 +534,6 @@ export const getPublicDoctorById = async (
       userId instanceof ObjectId
         ? (nameByUserId.get(userId.toString()) ?? null)
         : null,
+    ...ratingSummary,
   };
 };

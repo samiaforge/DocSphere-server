@@ -22,11 +22,8 @@ export interface OperatorAnalyticsSummary {
   completedConsultations: number;
   consultationProgress: OperatorConsultationProgress;
   /**
-   * Average patient rating for this doctor.
-   *
-   * DocSphere has no patient review collection yet, so there are no review
-   * records to average. The value is `null` (never mocked) and will become a
-   * number once real review records exist.
+   * Average patient rating for this doctor, averaged over real review
+   * documents. `null` when the doctor has no approved reviews yet.
    */
   averageRating: number | null;
   /** Number of patient review records included in `averageRating`. */

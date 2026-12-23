@@ -11,6 +11,7 @@ import {
   getPaymentCollection,
   PAYMENT_COLLECTION,
 } from "../payments/payment.model.ts";
+import { getDoctorRatingSummary } from "../reviews/review.service.ts";
 import type {
   AdminAnalytics,
   AdminAnalyticsSummary,
@@ -364,23 +365,25 @@ export const getOperatorAnalytics = async (
 ): Promise<OperatorAnalytics> => {
   const doctor = await resolveOperatorDoctor(db, authenticatedUserId);
 
-  const [summaryRows, monthlyVolume, monthlyRevenueRows] = await Promise.all([
-    getAppointmentCollection(db)
-      .aggregate<OperatorSummaryAggregationResult>(
-        buildSummaryPipeline(doctor._id),
-      )
-      .toArray(),
-    getAppointmentCollection(db)
-      .aggregate<MonthlyVolumeAggregationResult>(
-        buildMonthlyVolumePipeline(doctor._id),
-      )
-      .toArray(),
-    getPaymentCollection(db)
-      .aggregate<MonthlyRevenueAggregationResult>(
-        buildMonthlyRevenuePipeline(doctor._id),
-      )
-      .toArray(),
-  ]);
+  const [summaryRows, monthlyVolume, monthlyRevenueRows, ratingSummary] =
+    await Promise.all([
+      getAppointmentCollection(db)
+        .aggregate<OperatorSummaryAggregationResult>(
+          buildSummaryPipeline(doctor._id),
+        )
+        .toArray(),
+      getAppointmentCollection(db)
+        .aggregate<MonthlyVolumeAggregationResult>(
+          buildMonthlyVolumePipeline(doctor._id),
+        )
+        .toArray(),
+      getPaymentCollection(db)
+        .aggregate<MonthlyRevenueAggregationResult>(
+          buildMonthlyRevenuePipeline(doctor._id),
+        )
+        .toArray(),
+      getDoctorRatingSummary(db, doctor._id),
+    ]);
 
   const summaryRow = summaryRows[0];
 
@@ -391,10 +394,9 @@ export const getOperatorAnalytics = async (
     completedConsultations: summaryRow?.completedConsultations ?? 0,
     consultationProgress:
       summaryRow?.consultationProgress ?? { ...EMPTY_CONSULTATION_PROGRESS },
-    // No patient review collection exists yet, so real review records cannot
-    // be averaged. `null` is the documented "unavailable" value.
-    averageRating: null,
-    ratingCount: 0,
+    // Averaged from real review documents; null when the doctor has none.
+    averageRating: ratingSummary.averageRating,
+    ratingCount: ratingSummary.totalReviews,
   };
 
   return {
