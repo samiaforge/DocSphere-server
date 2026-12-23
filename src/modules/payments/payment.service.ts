@@ -398,6 +398,21 @@ const buildSslCommerzInitData = async (
   };
 };
 
+/**
+ * SSLCommerz checkout sessions expire quickly (sandbox sessions were already
+ * dead after ~30 minutes). A cached gateway URL older than this window must
+ * not be reused: the checkout would hang on its loading screen or show
+ * "Invalid or expired session".
+ */
+const GATEWAY_SESSION_REUSE_WINDOW_MS = 15 * 60 * 1000;
+
+const isGatewaySessionReusable = (payment: WithId<Payment>): boolean => {
+  if (!payment.gatewayPageUrl) return true;
+  const initializedAt = payment.gatewayInitializedAt?.getTime();
+  if (!initializedAt) return false;
+  return Date.now() - initializedAt < GATEWAY_SESSION_REUSE_WINDOW_MS;
+};
+
 const resolveUnpaidAppointmentPayment = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
@@ -457,7 +472,9 @@ const resolveUnpaidAppointmentPayment = async (
     { bookingId: appointmentId, status: "unpaid" },
     { sort: { createdAt: -1 } },
   );
-  if (existingAttempt) return { appointment, payment: existingAttempt };
+  if (existingAttempt && isGatewaySessionReusable(existingAttempt)) {
+    return { appointment, payment: existingAttempt };
+  }
 
   const now = new Date();
   const doc: Omit<Payment, "_id"> = {
