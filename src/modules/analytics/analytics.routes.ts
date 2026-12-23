@@ -3,7 +3,10 @@ import {
   authenticate,
   authorizeRoles,
 } from "../../middleware/auth.middleware.js";
-import { getOperatorAnalytics } from "./analytics.controller.js";
+import {
+  getAdminAnalytics,
+  getOperatorAnalytics,
+} from "./analytics.controller.js";
 
 export const analyticsRouter = Router();
 
@@ -14,6 +17,15 @@ analyticsRouter.get(
   authenticate,
   authorizeRoles("operator"),
   getOperatorAnalytics,
+);
+
+// Admin analytics: platform-wide figures across every doctor. Restricted to
+// the `admin` role; no id is accepted from the client.
+analyticsRouter.get(
+  "/admin",
+  authenticate,
+  authorizeRoles("admin"),
+  getAdminAnalytics,
 );
 
 export default analyticsRouter;

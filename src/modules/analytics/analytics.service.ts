@@ -3,17 +3,28 @@ import {
   APPOINTMENT_COLLECTION,
   getAppointmentCollection,
 } from "../appointments/appointment.model.ts";
-import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
+import {
+  DOCTOR_COLLECTION,
+  getDoctorProfileCollection,
+} from "../doctor/doctor.model.ts";
 import {
   getPaymentCollection,
   PAYMENT_COLLECTION,
 } from "../payments/payment.model.ts";
 import type {
+  AdminAnalytics,
+  AdminAnalyticsSummary,
+  AdminMonthlyTrend,
+  AdminSpecialtyMetric,
+  AdminStatusMetric,
   MonthlyAppointmentVolumePoint,
   MonthlyRevenuePoint,
   OperatorAnalytics,
   OperatorAnalyticsSummary,
 } from "./analytics.interface.ts";
+
+/** Better Auth owns the `user` collection; the admin analytics only reads it. */
+const BETTER_AUTH_USER_COLLECTION = "user" as const;
 
 export type AnalyticsServiceErrorCode =
   | "VALIDATION_ERROR"
@@ -390,5 +401,227 @@ export const getOperatorAnalytics = async (
     summary,
     monthlyAppointmentVolume: monthlyVolume,
     monthlyRevenue: monthlyRevenueRows[0]?.months ?? [],
+  };
+};
+
+/** Shape produced by the admin appointments `$facet` pipeline. */
+interface AdminAppointmentsFacetResult {
+  totals: { totalBookings: number }[];
+  bookingStatus: AdminStatusMetric[];
+  consultationsBySpecialty: AdminSpecialtyMetric[];
+}
+
+/** Shape produced by the admin payments `$facet` pipeline. */
+interface AdminPaymentsFacetResult {
+  totals: { totalRevenueBDT: number }[];
+  paymentStatus: AdminStatusMetric[];
+}
+
+type MonthlyTrendsAggregationResult = AdminMonthlyTrend;
+
+interface ActiveUsersAggregationResult {
+  activeUsers: number;
+}
+
+interface VerifiedSpecialistsAggregationResult {
+  verifiedSpecialists: number;
+}
+
+/**
+ * Platform-wide appointment analytics in one pass.
+ *
+ * `$facet` - computes independent figures from the same appointment scan:
+ *            the booking total, the status distribution, and appointments
+ *            per doctor department (joined through `doctor_profiles`).
+ */
+const buildAdminAppointmentsPipeline = (): Document[] => [
+  {
+    $facet: {
+      totals: [{ $count: "totalBookings" }],
+      bookingStatus: [
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+        { $match: { _id: { $type: "string" } } },
+        { $project: { _id: 0, status: "$_id", count: 1 } },
+        { $sort: { status: 1 } },
+      ],
+      consultationsBySpecialty: [
+        {
+          $lookup: {
+            from: DOCTOR_COLLECTION,
+            localField: "doctorId",
+            foreignField: "_id",
+            as: "doctor",
+          },
+        },
+        { $unwind: "$doctor" },
+        { $match: { "doctor.department": { $type: "string" } } },
+        { $group: { _id: "$doctor.department", consultations: { $sum: 1 } } },
+        { $project: { _id: 0, specialty: "$_id", consultations: 1 } },
+        { $sort: { consultations: -1, specialty: 1 } },
+      ],
+    },
+  },
+];
+
+/**
+ * Platform-wide payment analytics in one pass.
+ *
+ * `$facet` - computes the paid revenue total (minor units converted to BDT)
+ *            and the payment status distribution from the same scan.
+ */
+const buildAdminPaymentsPipeline = (): Document[] => [
+  {
+    $facet: {
+      totals: [
+        { $match: { status: "paid" } },
+        {
+          $group: {
+            _id: null,
+            revenueMinor: { $sum: { $toDouble: "$amount.amountMinor" } },
+          },
+        },
+        {
+          $project: {
+            _id: 0,
+            totalRevenueBDT: {
+              $round: [{ $divide: ["$revenueMinor", 100] }, 2],
+            },
+          },
+        },
+      ],
+      paymentStatus: [
+        { $group: { _id: "$status", count: { $sum: 1 } } },
+        { $match: { _id: { $type: "string" } } },
+        { $project: { _id: 0, status: "$_id", count: 1 } },
+        { $sort: { status: 1 } },
+      ],
+    },
+  },
+];
+
+/**
+ * Monthly bookings and paid revenue combined into one time series.
+ *
+ * `$project`   - turns each appointment into a `YYYY-MM` booking row.
+ * `$unionWith` - appends each paid payment as a `YYYY-MM` revenue row.
+ * `$group`     - merges both sources per month.
+ * `$project`   - shapes the typed trend point (paisa converted to BDT).
+ */
+const buildAdminMonthlyTrendsPipeline = (): Document[] => [
+  { $match: { date: { $type: "string" } } },
+  {
+    $project: {
+      _id: 0,
+      month: { $substrCP: ["$date", 0, 7] },
+      bookings: { $literal: 1 },
+      revenueMinor: { $literal: 0 },
+    },
+  },
+  {
+    $unionWith: {
+      coll: PAYMENT_COLLECTION,
+      pipeline: [
+        { $match: { status: "paid" } },
+        {
+          $project: {
+            _id: 0,
+            month: {
+              $dateToString: {
+                format: "%Y-%m",
+                date: { $ifNull: ["$receivedAt", "$timestamp"] },
+              },
+            },
+            bookings: { $literal: 0 },
+            revenueMinor: { $toDouble: "$amount.amountMinor" },
+          },
+        },
+      ],
+    },
+  },
+  { $match: { month: { $type: "string" } } },
+  {
+    $group: {
+      _id: "$month",
+      bookings: { $sum: "$bookings" },
+      revenueMinor: { $sum: "$revenueMinor" },
+    },
+  },
+  {
+    $project: {
+      _id: 0,
+      month: "$_id",
+      bookings: 1,
+      revenueBDT: { $round: [{ $divide: ["$revenueMinor", 100] }, 2] },
+    },
+  },
+  { $sort: { month: 1 } },
+];
+
+/** Active accounts: Better Auth users that are not banned. */
+const buildActiveUsersPipeline = (): Document[] => [
+  { $match: { banned: { $ne: true } } },
+  { $count: "activeUsers" },
+];
+
+/** Specialists shown publicly: approved profiles with a verified badge. */
+const buildVerifiedSpecialistsPipeline = (): Document[] => [
+  { $match: { applicationStatus: "approved", isVerifiedBadge: true } },
+  { $count: "verifiedSpecialists" },
+];
+
+/**
+ * Builds the platform-wide admin analytics dashboard. Every figure is
+ * calculated by MongoDB aggregation over the real collections; no mock data
+ * and no client-supplied ids are used.
+ */
+export const getAdminAnalytics = async (db: Db): Promise<AdminAnalytics> => {
+  const [
+    appointmentRows,
+    paymentRows,
+    monthlyTrends,
+    activeUserRows,
+    verifiedSpecialistRows,
+  ] = await Promise.all([
+    getAppointmentCollection(db)
+      .aggregate<AdminAppointmentsFacetResult>(
+        buildAdminAppointmentsPipeline(),
+      )
+      .toArray(),
+    getPaymentCollection(db)
+      .aggregate<AdminPaymentsFacetResult>(buildAdminPaymentsPipeline())
+      .toArray(),
+    getAppointmentCollection(db)
+      .aggregate<MonthlyTrendsAggregationResult>(
+        buildAdminMonthlyTrendsPipeline(),
+      )
+      .toArray(),
+    db
+      .collection(BETTER_AUTH_USER_COLLECTION)
+      .aggregate<ActiveUsersAggregationResult>(buildActiveUsersPipeline())
+      .toArray(),
+    getDoctorProfileCollection(db)
+      .aggregate<VerifiedSpecialistsAggregationResult>(
+        buildVerifiedSpecialistsPipeline(),
+      )
+      .toArray(),
+  ]);
+
+  const appointmentFacet = appointmentRows[0];
+  const paymentFacet = paymentRows[0];
+
+  const summary: AdminAnalyticsSummary = {
+    totalRevenueBDT: paymentFacet?.totals[0]?.totalRevenueBDT ?? 0,
+    totalBookings: appointmentFacet?.totals[0]?.totalBookings ?? 0,
+    activeUsers: activeUserRows[0]?.activeUsers ?? 0,
+    verifiedSpecialists: verifiedSpecialistRows[0]?.verifiedSpecialists ?? 0,
+  };
+
+  return {
+    summary,
+    bookingStatus: appointmentFacet?.bookingStatus ?? [],
+    paymentStatus: paymentFacet?.paymentStatus ?? [],
+    monthlyTrends,
+    consultationsBySpecialty:
+      appointmentFacet?.consultationsBySpecialty ?? [],
   };
 };

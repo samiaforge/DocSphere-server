@@ -3,6 +3,7 @@ import type { Db } from "mongodb";
 import { logError } from "../../utils/logger.js";
 import {
   AnalyticsServiceError,
+  getAdminAnalytics as getAdminAnalyticsService,
   getOperatorAnalytics as getOperatorAnalyticsService,
 } from "./analytics.service.ts";
 
@@ -72,7 +73,7 @@ const handleControllerError = (
     return sendError(res, error.statusCode, error.message);
   }
 
-  logError("api.analytics.operator.request.failed", error, requestContext(req));
+  logError("api.analytics.request.failed", error, requestContext(req));
 
   // Do not expose internal errors or stack traces.
   return sendError(res, 500, "Internal server error.");
@@ -110,6 +111,41 @@ export const getOperatorAnalytics = async (req: Request, res: Response) => {
       res,
       200,
       "Operator analytics fetched successfully.",
+      analytics,
+    );
+  } catch (error) {
+    return handleControllerError(req, res, error);
+  }
+};
+
+/**
+ * `GET /api/analytics/admin`
+ *
+ * Returns platform-wide revenue, booking, user and specialist figures across
+ * every doctor. Aggregation is done entirely in MongoDB.
+ */
+export const getAdminAnalytics = async (req: Request, res: Response) => {
+  try {
+    const user = req.user;
+    if (!user) {
+      return sendError(res, 401, "Authentication required.");
+    }
+
+    if (user.role !== "admin") {
+      return sendError(res, 403, "Only admins can view admin analytics.");
+    }
+
+    const db = getDb(req);
+    if (!db) {
+      return sendError(res, 500, "Internal server error.");
+    }
+
+    const analytics = await getAdminAnalyticsService(db);
+
+    return sendSuccess(
+      res,
+      200,
+      "Admin analytics fetched successfully.",
       analytics,
     );
   } catch (error) {
