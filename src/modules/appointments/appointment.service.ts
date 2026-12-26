@@ -146,7 +146,7 @@ const isMongoDuplicateKeyError = (error: unknown): boolean =>
 /**
  * Derives the operator's doctor profile id from the authenticated session.
  */
-const resolveOperatorDoctorId = async (
+export const resolveOperatorDoctorId = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
 ): Promise<ObjectId> => {
@@ -403,6 +403,7 @@ const toAppointmentView = (
     reasonForVisit:
       toNullableString(reasonForVisit) ?? toNullableString(rest.notes),
     medicalHistory: Array.isArray(medicalHistory) ? medicalHistory : [],
+    meetingUrl: toMeetingUrl(appointment),
     doctor,
   };
   if (patient) view.patient = patient;
@@ -443,7 +444,11 @@ const buildAppointmentViews = async (
  */
 const toMeetingUrl = (appointment: WithId<Appointment>): string | null => {
   const paymentStatus = appointment.paymentStatus ?? "unpaid";
-  if (paymentStatus !== "paid" || appointment.mode !== "online") return null;
+  const isTerminal =
+    appointment.status === "completed" || appointment.status === "cancelled";
+  if (paymentStatus !== "paid" || appointment.mode !== "online" || isTerminal) {
+    return null;
+  }
   return `${JITSI_MEET_BASE_URL}/docsphere-${appointment._id.toHexString()}`;
 };
 

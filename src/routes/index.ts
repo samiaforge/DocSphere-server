@@ -15,6 +15,7 @@ import savedSpecialistRouter from "../modules/saved-specialists/saved-specialist
 import slotRouter from "../modules/slot/slot.routes.js";
 import uploadRouter from "../modules/upload/upload.routes.js";
 import { chatRouter } from "../modules/chat/chat.routes.ts";
+import prescriptionRouter from "../modules/prescriptions/prescription.routes.js";
 
 const router = Router();
 
@@ -32,6 +33,7 @@ router.use("/reviews", reviewRouter);
 router.use("/saved-specialists", savedSpecialistRouter);
 router.use("/uploads", uploadRouter);
 router.use("/chats", chatRouter);
+router.use("/prescriptions", prescriptionRouter);
 
 
 export default router;

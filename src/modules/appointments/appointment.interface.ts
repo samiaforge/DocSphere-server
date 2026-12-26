@@ -84,6 +84,12 @@ export interface Appointment {
   medicalHistory?: AppointmentMedicalDocument[];
   /** Legacy free-text field kept so old appointments stay readable. */
   notes?: string;
+  /** Doctor-marked attendance during consultation. */
+  attendanceMarked?: boolean;
+  /** Doctor's clinical diagnosis for the consultation. */
+  diagnosis?: string;
+  /** Doctor's consultation notes/advice (latest). */
+  consultationNotes?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -120,6 +126,8 @@ export interface AppointmentView
   /** Falls back to the legacy `notes` value for old appointments. */
   reasonForVisit: string | null;
   medicalHistory: AppointmentMedicalDocument[];
+  /** Shared consultation room URL (paid, online, active appointments only). */
+  meetingUrl: string | null;
   doctor: AppointmentDoctorSummary | null;
   patient?: AppointmentPatientSummary;
 }
