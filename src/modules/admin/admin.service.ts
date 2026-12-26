@@ -6,6 +6,7 @@ import {
   type UpdateFilter,
   type WithId,
 } from "mongodb";
+import { getAppointmentCollection } from "../appointments/appointment.model.ts";
 import type { DoctorProfile } from "../doctor/doctor.interface.ts";
 import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
 import type {
@@ -54,6 +55,7 @@ export class AdminServiceError extends Error {
 
 const DOCTOR_LIST_PROJECTION = {
   userId: 1,
+  profileImagePath: 1,
   department: 1,
   specialtyTitle: 1,
   medicalLicenseNumber: 1,
@@ -152,6 +154,7 @@ const USER_SAFE_PROJECTION = {
   role: 1,
   banned: 1,
   phone: 1,
+  phoneNumber: 1,
   bio: 1,
   createdAt: 1,
 } as const;
@@ -178,6 +181,7 @@ const toUserStatus = (banned: unknown): "active" | "inactive" =>
 
 const toAdminUserListItem = (
   user: WithId<BetterAuthUserRecord>,
+  fallbackPhone?: string | null,
 ): AdminUserListItem => ({
   _id: user._id.toString(),
   name: toNullableString(user.name) ?? "",
@@ -185,10 +189,53 @@ const toAdminUserListItem = (
   image: toNullableString(user.image),
   role: normalizeUserRole(user.role),
   status: toUserStatus(user.banned),
-  phone: toNullableString(user.phone),
+  phone:
+    toNullableString(user.phone) ??
+    toNullableString(user.phoneNumber) ??
+    fallbackPhone ??
+    null,
   bio: toNullableString(user.bio),
   createdAt: user.createdAt instanceof Date ? user.createdAt : null,
 });
+
+/**
+ * Registration does not persist a phone number on the Better Auth `user`
+ * document; patients supply `patientPhoneNumber` when booking an appointment.
+ * Resolve the most recent non-empty phone number per `patientUserId` so the
+ * admin user directory can show each patient's stored contact number.
+ */
+const resolvePatientPhoneNumbers = async (
+  db: Db,
+  userIds: LinkedUserId[],
+): Promise<Map<string, string>> => {
+  const phonesByUserId = new Map<string, string>();
+
+  const appointmentUserIds = Array.from(
+    new Map(userIds.map((id) => [id.toString(), id])).values(),
+  )
+    .flatMap(linkedUserIdValues)
+    .filter((id): id is ObjectId => id instanceof ObjectId);
+
+  if (appointmentUserIds.length === 0) return phonesByUserId;
+
+  const appointments = await getAppointmentCollection(db)
+    .find(
+      { patientUserId: { $in: appointmentUserIds } },
+      { projection: { patientUserId: 1, patientPhoneNumber: 1, createdAt: 1 } },
+    )
+    .sort({ createdAt: -1, _id: -1 })
+    .toArray();
+
+  for (const appointment of appointments) {
+    const userId = appointment.patientUserId.toString();
+    if (phonesByUserId.has(userId)) continue;
+
+    const phone = toNullableString(appointment.patientPhoneNumber);
+    if (phone) phonesByUserId.set(userId, phone);
+  }
+
+  return phonesByUserId;
+};
 
 /**
  * Promotes the linked Better Auth account to `operator`, the role that grants
@@ -389,6 +436,7 @@ export const listDoctorApplications = async (
       name: user?.name ?? null,
       email: user?.email ?? null,
       profileImage: user?.profileImage ?? null,
+      profileImagePath: toNullableString(doc.profileImagePath),
       department: doc.department,
       specialtyTitle: doc.specialtyTitle,
       medicalLicenseNumber: doc.medicalLicenseNumber,
@@ -482,6 +530,7 @@ export const getDoctorApplicationById = async (
     applicationStatus: profile.applicationStatus,
     isVerifiedBadge: profile.isVerifiedBadge,
     accountStatus: profile.accountStatus,
+    medicalLicenseUrl: toNullableString(profile.medicalLicenseUrl),
     licenseDocumentRef: toNullableString(profile.licenseDocumentRef),
     adminReview: profile.adminReview ?? null,
     createdAt: profile.createdAt,
@@ -963,6 +1012,8 @@ const findDoctorProfileByUserId = async (
  * Search matches name, email, or role. Pagination is applied to the `user`
  * collection itself. Only safe display/profile fields are projected, so
  * passwords, accounts, sessions, and tokens never leave the database.
+ * Contact phone falls back to the patient's most recent
+ * `appointments.patientPhoneNumber` when the user document has no phone.
  */
 export const listUsers = async (
   db: Db,
@@ -993,10 +1044,17 @@ export const listUsers = async (
       .toArray(),
   ]);
 
+  const phonesByUserId = await resolvePatientPhoneNumbers(
+    db,
+    users.map((user) => user._id),
+  );
+
   const totalPages = total === 0 ? 0 : Math.ceil(total / query.limit);
 
   return {
-    data: users.map(toAdminUserListItem),
+    data: users.map((user) =>
+      toAdminUserListItem(user, phonesByUserId.get(user._id.toString())),
+    ),
     meta: {
       page: query.page,
       limit: query.limit,

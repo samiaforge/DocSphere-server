@@ -22,6 +22,11 @@ export const appointmentIndexes: IndexDescription[] = [
     name: "idx_appointments_patient_createdAt",
   },
   {
+    // Unpaid-timeout cancellation sweep over pending/unpaid appointments.
+    key: { status: 1, paymentStatus: 1 },
+    name: "idx_appointments_status_payment",
+  },
+  {
     // Database-level backstop for double-booking: at most one active
     // (pending or in-progress) appointment can exist for the same doctor,
     // date and start time.

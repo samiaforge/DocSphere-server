@@ -21,6 +21,7 @@ export interface BetterAuthUserRecord {
   banReason?: unknown;
   banExpires?: unknown;
   phone?: unknown;
+  phoneNumber?: unknown;
   bio?: unknown;
   createdAt?: unknown;
   updatedAt?: unknown;

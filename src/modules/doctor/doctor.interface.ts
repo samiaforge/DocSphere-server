@@ -34,6 +34,8 @@ export interface DoctorAdminReview {
  * - `profileImagePath` stores a public image reference (e.g. "/doctors/name.jpg"
  *   or an ImgBB URL such as "https://i.ibb.co/..."), not binary image data.
  * - `licenseDocumentRef` stores an existing document storage reference/path, not file bytes.
+ * - `medicalLicenseUrl` stores the uploaded medical license/certificate image URL
+ *   returned by the ImgBB upload endpoint; it is optional for legacy profiles.
  */
 export interface DoctorProfile {
   _id?: ObjectId;
@@ -55,6 +57,7 @@ export interface DoctorProfile {
 
   // Onboarding and approval
   profileCompleted: boolean;
+  medicalLicenseUrl?: string;
   licenseDocumentRef?: string;
   applicationStatus: DoctorApplicationStatus;
   isVerifiedBadge: boolean;
@@ -77,9 +80,10 @@ export interface DoctorProfileCreateInput {
   specialtyTitle: string;
   qualifications: string[];
   yearsOfExperience: number;
-  professionalDescription: string;
+  professionalDescription?: string;
   consultationFeeBDT: number;
   medicalLicenseNumber: string;
+  medicalLicenseUrl: string;
   profileImagePath?: string;
   city: string;
   clinicAffiliation?: string;
@@ -91,7 +95,11 @@ export interface DoctorProfileCreateInput {
  */
 export type DoctorPublicProfile = Omit<
   DoctorProfile,
-  "userId" | "medicalLicenseNumber" | "licenseDocumentRef" | "adminReview"
+  | "userId"
+  | "medicalLicenseNumber"
+  | "licenseDocumentRef"
+  | "medicalLicenseUrl"
+  | "adminReview"
 >;
 
 /**

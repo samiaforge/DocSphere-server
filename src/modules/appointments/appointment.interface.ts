@@ -74,6 +74,8 @@ export interface Appointment {
   status: AppointmentStatus;
   /** Optional for appointments created before payment tracking existed. */
   paymentStatus?: AppointmentPaymentStatus;
+  /** Marks appointments cancelled automatically for not paying by start time. */
+  cancellationReason?: "unpaid-timeout";
   /** Optional only for appointments created before booking details existed. */
   patientPhoneNumber?: string;
   /** Optional only for appointments created before booking details existed. */

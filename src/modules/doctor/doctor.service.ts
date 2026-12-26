@@ -242,9 +242,12 @@ export const createDoctorProfile = async (
     specialtyTitle: payload.specialtyTitle,
     qualifications: payload.qualifications,
     yearsOfExperience: payload.yearsOfExperience,
-    professionalDescription: payload.professionalDescription,
+    // Legacy profiles keep their description; new registrations upload a
+    // license document instead of submitting a description.
+    professionalDescription: payload.professionalDescription ?? "",
     consultationFeeBDT: payload.consultationFeeBDT,
     medicalLicenseNumber: payload.medicalLicenseNumber,
+    medicalLicenseUrl: payload.medicalLicenseUrl,
     city: payload.city,
   };
 
@@ -333,6 +336,9 @@ export const updateMyDoctorProfile = async (
   }
   if (payload.medicalLicenseNumber !== undefined) {
     updateFields.medicalLicenseNumber = payload.medicalLicenseNumber;
+  }
+  if (payload.medicalLicenseUrl !== undefined) {
+    updateFields.medicalLicenseUrl = payload.medicalLicenseUrl;
   }
   if (payload.profileImagePath !== undefined) updateFields.profileImagePath = payload.profileImagePath;
   if (payload.city !== undefined) updateFields.city = payload.city;
@@ -498,7 +504,7 @@ export const listPublicDoctors = async (
  * pending, rejected, suspended or incomplete profiles return the same 404 as a
  * missing id so their existence is never disclosed. The projection reuses the
  * public listing shape, which excludes the linked user id, license number,
- * license document and admin review metadata.
+ * license document URL and admin review metadata.
  */
 export const getPublicDoctorById = async (
   db: Db,

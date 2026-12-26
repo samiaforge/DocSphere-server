@@ -15,6 +15,7 @@ export interface AdminDoctorVerificationListItem {
   name: string | null;
   email: string | null;
   profileImage: string | null;
+  profileImagePath?: string | null;
   department: string;
   specialtyTitle: string;
   medicalLicenseNumber: string;
@@ -112,6 +113,7 @@ export interface AdminDoctorVerificationDetail {
   applicationStatus: DoctorApplicationStatus;
   isVerifiedBadge: boolean;
   accountStatus: DoctorAccountStatus;
+  medicalLicenseUrl: string | null;
   licenseDocumentRef: string | null;
   adminReview: DoctorAdminReview | null;
   createdAt: Date;

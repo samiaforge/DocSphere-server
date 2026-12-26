@@ -27,6 +27,7 @@ const CREATE_ALLOWED_FIELDS = [
   "professionalDescription",
   "consultationFeeBDT",
   "medicalLicenseNumber",
+  "medicalLicenseUrl",
   "profileImagePath",
   "city",
   "clinicAffiliation",
@@ -49,9 +50,10 @@ export interface DoctorProfileCreatePayload {
   specialtyTitle: string;
   qualifications: string[];
   yearsOfExperience: number;
-  professionalDescription: string;
+  professionalDescription?: string;
   consultationFeeBDT: number;
   medicalLicenseNumber: string;
+  medicalLicenseUrl: string;
   profileImagePath?: string;
   city: string;
   clinicAffiliation?: string;
@@ -274,6 +276,34 @@ const parseProfileImagePath = (
   return value;
 };
 
+const parseMedicalLicenseUrl = (
+  payload: UnknownRecord,
+  errors: string[],
+  required: boolean,
+): string | undefined => {
+  const raw = payload.medicalLicenseUrl;
+  if (raw === undefined) {
+    if (required) errors.push("Field 'medicalLicenseUrl' is required.");
+    return undefined;
+  }
+  if (typeof raw !== "string") {
+    errors.push("Field 'medicalLicenseUrl' must be a string.");
+    return undefined;
+  }
+  const value = raw.trim();
+  if (value.length === 0) {
+    errors.push("Field 'medicalLicenseUrl' must be a non-empty string.");
+    return undefined;
+  }
+  if (!isSafeProfileImageReference(value)) {
+    errors.push(
+      "Field 'medicalLicenseUrl' must be a safe root-relative public asset path or an ImgBB image URL (e.g. /licenses/name.jpg or https://i.ibb.co/...).",
+    );
+    return undefined;
+  }
+  return value;
+};
+
 const parseMedicalLicenseNumber = (
   payload: UnknownRecord,
   errors: string[],
@@ -309,9 +339,9 @@ export const doctorCreateSchema = {
     "specialtyTitle",
     "qualifications",
     "yearsOfExperience",
-    "professionalDescription",
     "consultationFeeBDT",
     "medicalLicenseNumber",
+    "medicalLicenseUrl",
     "city",
   ] as const,
   protectedFields: PROTECTED_DOCTOR_FIELDS,
@@ -334,8 +364,9 @@ const isBoundedTrimmedString = (
 
 /**
  * Determines whether a doctor profile has all required professional fields
- * with complete, valid values. Optional profile fields (profile image, clinic
- * affiliation) and admin-controlled fields do not affect completion.
+ * with complete, valid values. Optional profile fields (professional
+ * description, profile image, clinic affiliation) and admin-controlled fields
+ * do not affect completion, so legacy profiles remain valid.
  */
 export const isDoctorProfileComplete = (
   profile: Partial<Record<keyof DoctorProfileCreatePayload, unknown>>,
@@ -367,10 +398,6 @@ export const isDoctorProfileComplete = (
     yearsOfExperience < 0 ||
     yearsOfExperience > 80
   ) {
-    return false;
-  }
-
-  if (!isBoundedTrimmedString(profile.professionalDescription, 20, 2000)) {
     return false;
   }
 
@@ -453,7 +480,7 @@ export const parseDoctorCreatePayload = (
   const specialtyTitle = parseRequiredString(input, "specialtyTitle", errors, 2, 120);
   const qualifications = parseQualifications(input, errors, true);
   const yearsOfExperience = parseYearsOfExperience(input, errors, true);
-  const professionalDescription = parseRequiredString(
+  const professionalDescription = parseOptionalString(
     input,
     "professionalDescription",
     errors,
@@ -462,6 +489,7 @@ export const parseDoctorCreatePayload = (
   );
   const consultationFeeBDT = parseConsultationFeeBDT(input, errors, true);
   const medicalLicenseNumber = parseMedicalLicenseNumber(input, errors, true);
+  const medicalLicenseUrl = parseMedicalLicenseUrl(input, errors, true);
   const profileImagePath = parseProfileImagePath(input, errors);
   const city = parseRequiredString(input, "city", errors, 2, 80);
   const clinicAffiliation = parseOptionalString(
@@ -478,9 +506,9 @@ export const parseDoctorCreatePayload = (
     !specialtyTitle ||
     !qualifications ||
     yearsOfExperience === undefined ||
-    !professionalDescription ||
     consultationFeeBDT === undefined ||
     !medicalLicenseNumber ||
+    !medicalLicenseUrl ||
     !city
   ) {
     return { ok: false, errors };
@@ -491,12 +519,15 @@ export const parseDoctorCreatePayload = (
     specialtyTitle,
     qualifications,
     yearsOfExperience,
-    professionalDescription,
     consultationFeeBDT,
     medicalLicenseNumber,
+    medicalLicenseUrl,
     city,
   };
 
+  if (professionalDescription !== undefined) {
+    data.professionalDescription = professionalDescription;
+  }
   if (profileImagePath !== undefined) data.profileImagePath = profileImagePath;
   if (clinicAffiliation !== undefined) data.clinicAffiliation = clinicAffiliation;
 
@@ -543,6 +574,10 @@ export const parseDoctorUpdatePayload = (
   if (input.medicalLicenseNumber !== undefined) {
     const v = parseMedicalLicenseNumber(input, errors, false);
     if (v !== undefined) data.medicalLicenseNumber = v;
+  }
+  if (input.medicalLicenseUrl !== undefined) {
+    const v = parseMedicalLicenseUrl(input, errors, false);
+    if (v !== undefined) data.medicalLicenseUrl = v;
   }
   if (input.profileImagePath !== undefined) {
     const v = parseProfileImagePath(input, errors);

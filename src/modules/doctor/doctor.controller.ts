@@ -74,6 +74,7 @@ const toSafeDoctorProfileResponse = (profile: {
   yearsOfExperience: unknown;
   professionalDescription: unknown;
   consultationFeeBDT: unknown;
+  medicalLicenseUrl?: unknown;
   profileImagePath?: unknown;
   city: unknown;
   clinicAffiliation?: unknown;
@@ -92,6 +93,7 @@ const toSafeDoctorProfileResponse = (profile: {
     yearsOfExperience: profile.yearsOfExperience,
     professionalDescription: profile.professionalDescription,
     consultationFeeBDT: profile.consultationFeeBDT,
+    medicalLicenseUrl: profile.medicalLicenseUrl,
     profileImagePath: profile.profileImagePath,
     city: profile.city,
     clinicAffiliation: profile.clinicAffiliation,
@@ -120,6 +122,7 @@ const toMyDoctorProfileResponse = (profile: DoctorProfile) => {
     professionalDescription: profile.professionalDescription,
     consultationFeeBDT: profile.consultationFeeBDT,
     medicalLicenseNumber: profile.medicalLicenseNumber,
+    medicalLicenseUrl: profile.medicalLicenseUrl ?? null,
     profileImagePath: profile.profileImagePath,
     city: profile.city,
     clinicAffiliation: profile.clinicAffiliation,

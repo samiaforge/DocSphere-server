@@ -6,6 +6,7 @@ import {
   type WithId,
 } from "mongodb";
 import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
+import { getPaymentCollection } from "../payments/payment.model.ts";
 import { getSlotCollection } from "../slot/slot.model.ts";
 import {
   ACTIVE_APPOINTMENT_STATUSES,
@@ -70,6 +71,9 @@ export interface PatientAppointmentListResult {
 }
 
 const BETTER_AUTH_USER_COLLECTION = "user" as const;
+
+/** Reason tag stored on appointments cancelled by the unpaid-timeout sweep. */
+export const UNPAID_TIMEOUT_CANCELLATION_REASON = "unpaid-timeout" as const;
 
 // Public Jitsi Meet deployment used for online consultation rooms. Each
 // appointment gets a deterministic room so both sides join the same call.
@@ -476,6 +480,33 @@ const buildPatientAppointmentViews = async (
 };
 
 /**
+ * Releases a booked slot only when no other active appointment holds it.
+ * Shared by manual patient cancellation and the unpaid-timeout sweep.
+ */
+const releaseSlotIfUnused = async (
+  db: Db,
+  slotId: ObjectId,
+  excludedAppointmentId?: ObjectId,
+  now: Date = new Date(),
+): Promise<void> => {
+  const otherActiveAppointment = await getAppointmentCollection(db).findOne(
+    {
+      slotId,
+      ...(excludedAppointmentId ? { _id: { $ne: excludedAppointmentId } } : {}),
+      status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
+    },
+    { projection: { _id: 1 } },
+  );
+
+  if (!otherActiveAppointment) {
+    await getSlotCollection(db).updateOne(
+      { _id: slotId, status: "booked" },
+      { $set: { status: "available", updatedAt: now } },
+    );
+  }
+};
+
+/**
  * Books a consultation slot for the authenticated patient.
  *
  * Double-booking is prevented in three layers:
@@ -614,6 +645,8 @@ export const listMyAppointments = async (
     authenticatedUserId,
     "authenticated user id",
   );
+  await runAppointmentStatusSweep(db);
+
   const collection = getAppointmentCollection(db);
 
   const filter: Filter<Appointment> = { patientUserId };
@@ -662,6 +695,8 @@ export const getMyAppointmentById = async (
     authenticatedUserId,
     "authenticated user id",
   );
+  await runAppointmentStatusSweep(db);
+
   const appointment = await getAppointmentCollection(db).findOne({
     _id: appointmentId,
     patientUserId,
@@ -736,27 +771,38 @@ const resolveTimeBasedStatus = (
 };
 
 /**
- * Persists time-based status transitions for an operator's booked
- * appointments. Runs every time the patient queue is fetched so stored
- * statuses always match the real slot clock.
+ * Persists time-based status transitions (`pending -> in-progress -> completed`)
+ * for **paid** appointments only. Unpaid appointments are never advanced by the
+ * clock; they are cancelled at their start time by
+ * `cancelUnpaidAppointmentsAtStartTime` instead.
  *
- * Only active (`pending`/`in-progress`) appointments are loaded, so cancelled
- * and already completed appointments are never modified. Each write is
- * conditional on the status that was read and only advances forward, which
- * makes repeated or concurrent queue fetches idempotent.
+ * Each write is conditional on the status and payment status that were read and
+ * only advances forward, which makes repeated or concurrent sweeps idempotent.
  */
-const syncBookedAppointmentStatuses = async (
+export const syncPaidAppointmentStatuses = async (
   db: Db,
-  doctorId: ObjectId,
-  now: Date = new Date(),
+  options: { doctorId?: ObjectId; now?: Date } = {},
 ): Promise<void> => {
+  const { doctorId, now = new Date() } = options;
   const collection = getAppointmentCollection(db);
 
+  const filter: Filter<Appointment> = {
+    status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
+    paymentStatus: "paid",
+  };
+  if (doctorId) filter.doctorId = doctorId;
+
   const appointments = await collection
-    .find(
-      { doctorId, status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] } },
-      { projection: { _id: 1, date: 1, startTime: 1, endTime: 1, status: 1 } },
-    )
+    .find(filter, {
+      projection: {
+        _id: 1,
+        doctorId: 1,
+        date: 1,
+        startTime: 1,
+        endTime: 1,
+        status: 1,
+      },
+    })
     .toArray();
 
   if (appointments.length === 0) return;
@@ -778,8 +824,9 @@ const syncBookedAppointmentStatuses = async (
       updateOne: {
         filter: {
           _id: appointment._id,
-          doctorId,
+          doctorId: appointment.doctorId,
           status: appointment.status,
+          paymentStatus: "paid",
         },
         update: { $set: { status: nextStatus, updatedAt: now } },
       },
@@ -791,6 +838,129 @@ const syncBookedAppointmentStatuses = async (
   await collection.bulkWrite(operations, { ordered: false });
 };
 
+/**
+ * Cancels every active (`pending`/`in-progress`), `unpaid` appointment whose
+ * scheduled start time has been reached. Payment status is left as `unpaid` and
+ * no refund is triggered; the reserved slot is released for re-booking.
+ *
+ * Race safety with payment callbacks:
+ * - Each cancellation update is conditional on an active status and an
+ *   unpaid/missing `paymentStatus`, so a callback that marks the appointment
+ *   paid first always wins.
+ * - Before cancelling, verified `paid` payment records are checked so a payment
+ *   that succeeded between reading the appointment and cancelling it is never
+ *   cancelled. If the callback later arrives for an appointment this sweep
+ *   already cancelled, `markAppointmentPaid` restores it.
+ */
+export const cancelUnpaidAppointmentsAtStartTime = async (
+  db: Db,
+  now: Date = new Date(),
+): Promise<number> => {
+  const collection = getAppointmentCollection(db);
+  const nowMinuteKey = toDhakaMinuteKey(now);
+
+  const expiredUnpaid = await collection
+    .find(
+      {
+        status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
+        $or: [
+          { paymentStatus: "unpaid" },
+          { paymentStatus: { $exists: false } },
+        ],
+        $expr: {
+          $and: [
+            { $eq: [{ $type: "$date" }, "string"] },
+            { $eq: [{ $type: "$startTime" }, "string"] },
+            {
+              $lte: [
+                { $concat: ["$date", " ", "$startTime"] },
+                nowMinuteKey,
+              ],
+            },
+          ],
+        },
+      },
+      {
+        projection: {
+          _id: 1,
+          slotId: 1,
+          date: 1,
+          startTime: 1,
+          paymentStatus: 1,
+        },
+      },
+    )
+    .toArray();
+
+  if (expiredUnpaid.length === 0) return 0;
+
+  const paidPayments = await getPaymentCollection(db)
+    .find(
+      {
+        status: "paid",
+        bookingId: { $in: expiredUnpaid.map((appointment) => appointment._id) },
+      },
+      { projection: { bookingId: 1 } },
+    )
+    .toArray();
+  const paidBookingIds = new Set(
+    paidPayments.map((payment) => payment.bookingId.toString()),
+  );
+
+  let cancelledCount = 0;
+
+  for (const appointment of expiredUnpaid) {
+    const unpaidGuard = {
+      _id: appointment._id,
+      status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
+      $or: [
+        { paymentStatus: "unpaid" as const },
+        { paymentStatus: { $exists: false } },
+      ],
+    };
+
+    if (paidBookingIds.has(appointment._id.toString())) {
+      // A verified payment exists: align the appointment rather than cancelling.
+      await collection.updateOne(unpaidGuard, {
+        $set: { paymentStatus: "paid", updatedAt: now },
+      });
+      continue;
+    }
+
+    const cancelled = await collection.findOneAndUpdate(
+      unpaidGuard,
+      {
+        $set: {
+          status: "cancelled",
+          cancellationReason: UNPAID_TIMEOUT_CANCELLATION_REASON,
+          updatedAt: now,
+        },
+      },
+      { returnDocument: "after" },
+    );
+
+    if (!cancelled) continue;
+
+    cancelledCount += 1;
+    await releaseSlotIfUnused(db, appointment.slotId, appointment._id, now);
+  }
+
+  return cancelledCount;
+};
+
+/**
+ * Single server-side sweep used by both the background scheduler and request
+ * paths, so dashboards observe the same persisted statuses.
+ */
+export const runAppointmentStatusSweep = async (
+  db: Db,
+  now: Date = new Date(),
+): Promise<number> => {
+  const cancelledCount = await cancelUnpaidAppointmentsAtStartTime(db, now);
+  await syncPaidAppointmentStatuses(db, { now });
+  return cancelledCount;
+};
+
 export const listDoctorAppointments = async (
   db: Db,
   authenticatedUserId: string | ObjectId,
@@ -799,7 +969,7 @@ export const listDoctorAppointments = async (
   const doctorId = await resolveOperatorDoctorId(db, authenticatedUserId);
 
   // Keep the queue in sync with the real slot clock before reading rows.
-  await syncBookedAppointmentStatuses(db, doctorId);
+  await runAppointmentStatusSweep(db);
 
   const collection = getAppointmentCollection(db);
 
@@ -848,6 +1018,8 @@ export const listAllAppointmentsForAdmin = async (
   db: Db,
   query: AppointmentListQuery,
 ): Promise<AppointmentListResult> => {
+  await runAppointmentStatusSweep(db);
+
   const collection = getAppointmentCollection(db);
 
   const filter: Filter<Appointment> = {};
@@ -916,6 +1088,17 @@ export const updateAppointmentStatus = async (
       404,
       "NOT_FOUND",
       "Appointment not found.",
+    );
+  }
+
+  if (
+    (appointment.paymentStatus ?? "unpaid") !== "paid" &&
+    (payload.status === "in-progress" || payload.status === "completed")
+  ) {
+    throw new AppointmentServiceError(
+      409,
+      "CONFLICT",
+      "Unpaid appointments cannot be moved to in-progress or completed.",
     );
   }
 
@@ -1010,21 +1193,7 @@ export const cancelMyAppointment = async (
   }
 
   // Release the slot unless another active appointment still holds it.
-  const otherActiveAppointment = await collection.findOne(
-    {
-      slotId: appointment.slotId,
-      _id: { $ne: appointmentId },
-      status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
-    },
-    { projection: { _id: 1 } },
-  );
-
-  if (!otherActiveAppointment) {
-    await getSlotCollection(db).updateOne(
-      { _id: appointment.slotId, status: "booked" },
-      { $set: { status: "available", updatedAt: new Date() } },
-    );
-  }
+  await releaseSlotIfUnused(db, appointment.slotId, appointmentId);
 
   const [view] = await buildPatientAppointmentViews(db, [cancelled]);
   return view;

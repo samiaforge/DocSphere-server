@@ -5,10 +5,19 @@ import {
   type SSLCommerzInitData,
 } from "./sslcommerz.ts";
 import type { AuthenticatedUser } from "../../types/auth.js";
+import { logEvent } from "../../utils/logger.js";
 import { getBetterAuthUserCollection } from "../admin/admin.model.js";
-import type { Appointment } from "../appointments/appointment.interface.ts";
+import {
+  ACTIVE_APPOINTMENT_STATUSES,
+  type Appointment,
+} from "../appointments/appointment.interface.ts";
 import { getAppointmentCollection } from "../appointments/appointment.model.ts";
+import {
+  syncPaidAppointmentStatuses,
+  UNPAID_TIMEOUT_CANCELLATION_REASON,
+} from "../appointments/appointment.service.ts";
 import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
+import { getSlotCollection } from "../slot/slot.model.ts";
 import type {
   Payment,
   PaymentInitiationResult,
@@ -661,14 +670,54 @@ const buildCallbackResult = (
   alreadyProcessed,
 });
 
+const isMongoDuplicateKeyError = (error: unknown): boolean =>
+  typeof error === "object" &&
+  error !== null &&
+  "code" in error &&
+  (error as { code?: unknown }).code === 11000;
+
+/**
+ * Aligns the appointment with a verified paid payment.
+ *
+ * If the unpaid-timeout sweep cancelled the appointment while the gateway was
+ * validating this payment, restore the appointment to active (then sync its
+ * paid status by the clock) so a successfully paid booking is never left
+ * cancelled. If the slot was already claimed by another active booking, record
+ * the paid state on the cancelled appointment without triggering a refund.
+ */
 const markAppointmentPaid = async (
   db: Db,
   payment: WithId<Payment>,
 ): Promise<void> => {
   const now = new Date();
-  await getAppointmentCollection(db).updateOne(
+  const appointments = getAppointmentCollection(db);
+
+  const appointment = await appointments.findOne(
+    { _id: payment.bookingId },
     {
-      _id: payment.bookingId,
+      projection: {
+        _id: 1,
+        patientUserId: 1,
+        doctorId: 1,
+        slotId: 1,
+        date: 1,
+        startTime: 1,
+        status: 1,
+        paymentStatus: 1,
+        cancellationReason: 1,
+      },
+    },
+  );
+  if (
+    !appointment ||
+    appointment.patientUserId.toString() !== payment.patientUserId.toString()
+  ) {
+    return;
+  }
+
+  const updated = await appointments.findOneAndUpdate(
+    {
+      _id: appointment._id,
       patientUserId: payment.patientUserId,
       status: { $nin: ["cancelled", "completed"] },
       $or: [
@@ -677,11 +726,84 @@ const markAppointmentPaid = async (
         { paymentStatus: "paid" }, // idempotent replay
       ],
     },
-    {
-      $set: { paymentStatus: "paid", updatedAt: now },
-    },
+    { $set: { paymentStatus: "paid", updatedAt: now } },
+    { returnDocument: "after" },
   );
-  // If appointment is not eligible (e.g. cancelled/completed), keep verified payment paid; no refund handled here.
+  if (updated) return;
+
+  // Only recover a terminal appointment cancelled by the unpaid-timeout sweep
+  // while this payment was being verified; never reopen manual cancellations.
+  if (
+    appointment.status !== "cancelled" ||
+    appointment.cancellationReason !== UNPAID_TIMEOUT_CANCELLATION_REASON
+  ) {
+    return;
+  }
+
+  const recordPaidOnCancelled = async (): Promise<void> => {
+    await appointments.updateOne(
+      {
+        _id: appointment._id,
+        status: "cancelled",
+        $or: [
+          { paymentStatus: "unpaid" },
+          { paymentStatus: { $exists: false } },
+        ],
+      },
+      { $set: { paymentStatus: "paid", updatedAt: now } },
+    );
+  };
+
+  const conflictingActiveAppointment = await appointments.findOne(
+    {
+      doctorId: appointment.doctorId,
+      date: appointment.date,
+      startTime: appointment.startTime,
+      status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
+      _id: { $ne: appointment._id },
+    },
+    { projection: { _id: 1 } },
+  );
+  if (conflictingActiveAppointment) {
+    await recordPaidOnCancelled();
+    return;
+  }
+
+  try {
+    const restored = await appointments.findOneAndUpdate(
+      {
+        _id: appointment._id,
+        patientUserId: payment.patientUserId,
+        status: "cancelled",
+        cancellationReason: UNPAID_TIMEOUT_CANCELLATION_REASON,
+      },
+      {
+        $set: { status: "pending", paymentStatus: "paid", updatedAt: now },
+        $unset: { cancellationReason: "" },
+      },
+      { returnDocument: "after" },
+    );
+    if (!restored) {
+      await recordPaidOnCancelled();
+      return;
+    }
+
+    // Re-reserve the slot released by the auto-cancel and sync the now-paid
+    // appointment with the slot clock (unpaid rows are never advanced).
+    await getSlotCollection(db).updateOne(
+      { _id: restored.slotId, status: "available" },
+      { $set: { status: "booked", updatedAt: now } },
+    );
+    await syncPaidAppointmentStatuses(db, { now });
+  } catch (error) {
+    if (!isMongoDuplicateKeyError(error)) throw error;
+    // Another booking claimed the active doctor/time slot in the meantime.
+    logEvent("warn", "payment.appointment.restore_slot_conflict", {
+      appointmentId: appointment._id.toHexString(),
+      paymentId: payment._id.toHexString(),
+    });
+    await recordPaidOnCancelled();
+  }
 };
 
 const markPaymentPaid = async (
