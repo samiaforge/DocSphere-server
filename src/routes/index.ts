@@ -3,6 +3,7 @@ import adminRouter from "../modules/admin/admin.routes.js";
 import analyticsRouter from "../modules/analytics/analytics.routes.js";
 import appointmentRouter from "../modules/appointments/appointment.routes.js";
 import doctorRouter from "../modules/doctor/doctor.routes.js";
+import contactRouter from "../modules/contact/contact.routes.js";
 import departmentRouter, {
   departmentAdminRouter,
 } from "../modules/department/department.routes.js";
@@ -32,6 +33,7 @@ router.use("/saved-specialists", savedSpecialistRouter);
 router.use("/uploads", uploadRouter);
 router.use("/chats", chatRouter);
 router.use("/prescriptions", prescriptionRouter);
+router.use("/contact", contactRouter);
 
 
 export default router;

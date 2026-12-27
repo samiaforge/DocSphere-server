@@ -4,6 +4,7 @@ import type { Db } from "mongodb";
 import { connectToMongoDB, getDatabaseName } from "./db.js";
 import { logError, logEvent } from "../utils/logger.js";
 import { ensureAppointmentIndexes } from "../modules/appointments/appointment.model.js";
+import { ensureContactTicketIndexes } from "../modules/contact/contact.model.js";
 import { seedDepartments } from "../modules/department/department.seed.js";
 import { ensurePaymentIndexes } from "../modules/payments/payment.model.js";
 import { ensurePrescriptionIndexes } from "../modules/prescriptions/prescription.model.js";
@@ -23,6 +24,7 @@ const bootstrapSteps: ReadonlyArray<
   ["prescriptions.indexes", ensurePrescriptionIndexes],
   ["reviews.indexes", ensureReviewIndexes],
   ["saved-specialists.indexes", ensureSavedSpecialistIndexes],
+  ["contact-tickets.indexes", ensureContactTicketIndexes],
 ];
 
 /**
