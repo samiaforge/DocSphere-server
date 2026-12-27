@@ -1,12 +1,5 @@
-import {
-  ObjectId,
-  type AnyBulkWriteOperation,
-  type Db,
-  type Filter,
-  type WithId,
-} from "mongodb";
+import { ObjectId, type Db, type Filter, type WithId } from "mongodb";
 import { getDoctorProfileCollection } from "../doctor/doctor.model.ts";
-import { getPaymentCollection } from "../payments/payment.model.ts";
 import { getSlotCollection } from "../slot/slot.model.ts";
 import {
   ACTIVE_APPOINTMENT_STATUSES,
@@ -19,6 +12,11 @@ import {
   type PatientAppointmentView,
 } from "./appointment.interface.ts";
 import { getAppointmentCollection } from "./appointment.model.ts";
+import {
+  computedAppointmentStatusExpression,
+  resolveAppointmentStatus,
+  toDhakaMinuteKey,
+} from "./appointment.status.ts";
 import type {
   AppointmentCreatePayload,
   AppointmentListQuery,
@@ -71,9 +69,6 @@ export interface PatientAppointmentListResult {
 }
 
 const BETTER_AUTH_USER_COLLECTION = "user" as const;
-
-/** Reason tag stored on appointments cancelled by the unpaid-timeout sweep. */
-export const UNPAID_TIMEOUT_CANCELLATION_REASON = "unpaid-timeout" as const;
 
 // Public Jitsi Meet deployment used for online consultation rooms. Each
 // appointment gets a deterministic room so both sides join the same call.
@@ -381,9 +376,39 @@ const resolveDoctorSummaries = async (
   return summaryById;
 };
 
+/**
+ * Room URL for an online consultation. In-person appointments never get one,
+ * and unpaid appointments are excluded so Join only appears once the persisted
+ * payment status is `paid`.
+ */
+const toMeetingUrl = (view: AppointmentView): string | null => {
+  const isTerminal =
+    view.status === "completed" || view.status === "cancelled";
+  if (
+    view.paymentStatus !== "paid" ||
+    view.mode !== "online" ||
+    isTerminal
+  ) {
+    return null;
+  }
+  return `${JITSI_MEET_BASE_URL}/docsphere-${view._id.toHexString()}`;
+};
+
+const toPatientActions = (view: AppointmentView): AppointmentPatientActions => {
+  const isTerminal =
+    view.status === "completed" || view.status === "cancelled";
+
+  return {
+    canPay: view.paymentStatus === "unpaid" && !isTerminal,
+    canCancel: view.status === "pending",
+    canJoin: view.meetingUrl !== null && !isTerminal,
+  };
+};
+
 const toAppointmentView = (
   appointment: WithId<Appointment>,
   doctor: AppointmentDoctorSummary | null,
+  nowMinuteKey: string,
   patient?: AppointmentPatientSummary,
 ): AppointmentView => {
   const {
@@ -396,6 +421,8 @@ const toAppointmentView = (
   const view: AppointmentView = {
     ...rest,
     _id,
+    // Derived from the slot clock and payment state on every API read.
+    status: resolveAppointmentStatus(appointment, nowMinuteKey),
     // Appointments created before payment tracking have no stored value.
     paymentStatus: rest.paymentStatus ?? "unpaid",
     patientPhoneNumber: toNullableString(patientPhoneNumber),
@@ -403,9 +430,10 @@ const toAppointmentView = (
     reasonForVisit:
       toNullableString(reasonForVisit) ?? toNullableString(rest.notes),
     medicalHistory: Array.isArray(medicalHistory) ? medicalHistory : [],
-    meetingUrl: toMeetingUrl(appointment),
+    meetingUrl: null,
     doctor,
   };
+  view.meetingUrl = toMeetingUrl(view);
   if (patient) view.patient = patient;
   return view;
 };
@@ -413,6 +441,7 @@ const toAppointmentView = (
 const buildAppointmentViews = async (
   db: Db,
   appointments: Array<WithId<Appointment>>,
+  nowMinuteKey: string,
   options: { includePatient?: boolean } = {},
 ): Promise<AppointmentView[]> => {
   const doctorById = await resolveDoctorSummaries(
@@ -430,6 +459,7 @@ const buildAppointmentViews = async (
     toAppointmentView(
       appointment,
       doctorById.get(appointment.doctorId.toString()) ?? null,
+      nowMinuteKey,
       options.includePatient
         ? patientById.get(appointment.patientUserId.toString())
         : undefined,
@@ -437,56 +467,28 @@ const buildAppointmentViews = async (
   );
 };
 
-/**
- * Room URL for an online consultation. In-person appointments never get one,
- * and unpaid appointments are excluded so Join only appears once the persisted
- * payment status is `paid`.
- */
-const toMeetingUrl = (appointment: WithId<Appointment>): string | null => {
-  const paymentStatus = appointment.paymentStatus ?? "unpaid";
-  const isTerminal =
-    appointment.status === "completed" || appointment.status === "cancelled";
-  if (paymentStatus !== "paid" || appointment.mode !== "online" || isTerminal) {
-    return null;
-  }
-  return `${JITSI_MEET_BASE_URL}/docsphere-${appointment._id.toHexString()}`;
-};
-
-const toPatientActions = (
-  appointment: WithId<Appointment>,
-  meetingUrl: string | null,
-): AppointmentPatientActions => {
-  const paymentStatus = appointment.paymentStatus ?? "unpaid";
-  const isTerminal =
-    appointment.status === "completed" || appointment.status === "cancelled";
-
-  return {
-    canPay: paymentStatus === "unpaid" && !isTerminal,
-    canCancel: appointment.status === "pending",
-    canJoin: meetingUrl !== null && !isTerminal,
-  };
-};
-
 const buildPatientAppointmentViews = async (
   db: Db,
   appointments: Array<WithId<Appointment>>,
+  nowMinuteKey: string,
   options: { includePatient?: boolean } = {},
 ): Promise<PatientAppointmentView[]> => {
-  const views = await buildAppointmentViews(db, appointments, options);
+  const views = await buildAppointmentViews(
+    db,
+    appointments,
+    nowMinuteKey,
+    options,
+  );
 
-  return appointments.map((appointment, index) => {
-    const meetingUrl = toMeetingUrl(appointment);
-    return {
-      ...views[index],
-      meetingUrl,
-      actions: toPatientActions(appointment, meetingUrl),
-    };
-  });
+  return views.map((view) => ({
+    ...view,
+    actions: toPatientActions(view),
+  }));
 };
 
 /**
  * Releases a booked slot only when no other active appointment holds it.
- * Shared by manual patient cancellation and the unpaid-timeout sweep.
+ * Used by manual patient cancellation.
  */
 const releaseSlotIfUnused = async (
   db: Db,
@@ -509,6 +511,51 @@ const releaseSlotIfUnused = async (
       { $set: { status: "available", updatedAt: now } },
     );
   }
+};
+
+/**
+ * Queries appointments using the status derived at read time, so status
+ * filters and pagination totals match the status returned in each API row.
+ */
+const listAppointmentsWithComputedStatus = async (
+  db: Db,
+  filter: Filter<Appointment>,
+  query: AppointmentListQuery,
+  sort: Record<string, 1 | -1>,
+  nowMinuteKey: string,
+): Promise<{ rows: Array<WithId<Appointment>>; total: number }> => {
+  const match: Record<string, unknown> = { ...filter };
+  if (query.status) match.effectiveStatus = query.status;
+
+  const [facet] = await getAppointmentCollection(db)
+    .aggregate<{
+      total: { count: number }[];
+      rows: Array<WithId<Appointment>>;
+    }>([
+      {
+        $addFields: {
+          effectiveStatus: computedAppointmentStatusExpression(nowMinuteKey),
+        },
+      },
+      { $match: match },
+      {
+        $facet: {
+          total: [{ $count: "count" }],
+          rows: [
+            { $sort: sort },
+            { $skip: (query.page - 1) * query.limit },
+            { $limit: query.limit },
+            { $project: { effectiveStatus: 0 } },
+          ],
+        },
+      },
+    ])
+    .toArray();
+
+  return {
+    rows: facet?.rows ?? [],
+    total: facet?.total[0]?.count ?? 0,
+  };
 };
 
 /**
@@ -621,7 +668,11 @@ export const createAppointment = async (
       _id: result.insertedId,
       ...doc,
     };
-    const [view] = await buildAppointmentViews(db, [appointment]);
+    const [view] = await buildAppointmentViews(
+      db,
+      [appointment],
+      toDhakaMinuteKey(now),
+    );
     return view;
   } catch (error) {
     // Release the reservation so the slot stays bookable after a failed write.
@@ -650,12 +701,8 @@ export const listMyAppointments = async (
     authenticatedUserId,
     "authenticated user id",
   );
-  await runAppointmentStatusSweep(db);
-
-  const collection = getAppointmentCollection(db);
-
+  const nowMinuteKey = toDhakaMinuteKey();
   const filter: Filter<Appointment> = { patientUserId };
-  if (query.status) filter.status = query.status;
   if (query.date) filter.date = query.date;
   if (query.search) {
     const pattern = new RegExp(escapeRegExp(query.search), "i");
@@ -667,20 +714,16 @@ export const listMyAppointments = async (
     ];
   }
 
-  const skip = (query.page - 1) * query.limit;
-
-  const [total, appointments] = await Promise.all([
-    collection.countDocuments(filter),
-    collection
-      .find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(skip)
-      .limit(query.limit)
-      .toArray(),
-  ]);
+  const { rows, total } = await listAppointmentsWithComputedStatus(
+    db,
+    filter,
+    query,
+    { createdAt: -1, _id: -1 },
+    nowMinuteKey,
+  );
 
   return {
-    data: await buildPatientAppointmentViews(db, appointments),
+    data: await buildPatientAppointmentViews(db, rows, nowMinuteKey),
     meta: buildMeta(query.page, query.limit, total),
   };
 };
@@ -700,8 +743,6 @@ export const getMyAppointmentById = async (
     authenticatedUserId,
     "authenticated user id",
   );
-  await runAppointmentStatusSweep(db);
-
   const appointment = await getAppointmentCollection(db).findOne({
     _id: appointmentId,
     patientUserId,
@@ -714,256 +755,13 @@ export const getMyAppointmentById = async (
     );
   }
 
-  const [view] = await buildPatientAppointmentViews(db, [appointment], {
-    includePatient: true,
-  });
-  return view;
-};
-
-const DHAKA_TIME_ZONE = "Asia/Dhaka";
-
-/**
- * Forward-only order of appointment statuses. Automatic time-based
- * synchronization must never move an appointment backwards (for example from
- * `completed` back to `in-progress`).
- */
-const APPOINTMENT_STATUS_ORDER: Record<AppointmentStatus, number> = {
-  pending: 0,
-  "in-progress": 1,
-  completed: 2,
-  cancelled: 3,
-};
-
-const dhakaClockFormatter = new Intl.DateTimeFormat("en-US", {
-  timeZone: DHAKA_TIME_ZONE,
-  hourCycle: "h23",
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  hour: "2-digit",
-  minute: "2-digit",
-});
-
-/**
- * Current wall-clock minute in `Asia/Dhaka` as a sortable `YYYY-MM-DD HH:mm`
- * key. Appointment dates and times use the same zero-padded format, so string
- * comparison is chronological without hard-coding a UTC offset.
- */
-const toDhakaMinuteKey = (moment: Date): string => {
-  const parts = dhakaClockFormatter.formatToParts(moment);
-  const valueOf = (type: Intl.DateTimeFormatPartTypes): string =>
-    parts.find((part) => part.type === type)?.value ?? "00";
-
-  return `${valueOf("year")}-${valueOf("month")}-${valueOf("day")} ${valueOf("hour")}:${valueOf("minute")}`;
-};
-
-/**
- * Status implied by the booked slot clock:
- * - before `startTime`: `pending`
- * - from `startTime` until `endTime`: `in-progress`
- * - at or after `endTime`: `completed`
- */
-const resolveTimeBasedStatus = (
-  appointment: Pick<Appointment, "date" | "startTime" | "endTime">,
-  nowMinuteKey: string,
-): AppointmentStatus => {
-  const startKey = `${appointment.date} ${appointment.startTime}`;
-  const endKey = `${appointment.date} ${appointment.endTime}`;
-
-  if (nowMinuteKey >= endKey) return "completed";
-  if (nowMinuteKey >= startKey) return "in-progress";
-  return "pending";
-};
-
-/**
- * Persists time-based status transitions (`pending -> in-progress -> completed`)
- * for **paid** appointments only. Unpaid appointments are never advanced by the
- * clock; they are cancelled at their start time by
- * `cancelUnpaidAppointmentsAtStartTime` instead.
- *
- * Each write is conditional on the status and payment status that were read and
- * only advances forward, which makes repeated or concurrent sweeps idempotent.
- */
-export const syncPaidAppointmentStatuses = async (
-  db: Db,
-  options: { doctorId?: ObjectId; now?: Date } = {},
-): Promise<void> => {
-  const { doctorId, now = new Date() } = options;
-  const collection = getAppointmentCollection(db);
-
-  const filter: Filter<Appointment> = {
-    status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
-    paymentStatus: "paid",
-  };
-  if (doctorId) filter.doctorId = doctorId;
-
-  const appointments = await collection
-    .find(filter, {
-      projection: {
-        _id: 1,
-        doctorId: 1,
-        date: 1,
-        startTime: 1,
-        endTime: 1,
-        status: 1,
-      },
-    })
-    .toArray();
-
-  if (appointments.length === 0) return;
-
-  const nowMinuteKey = toDhakaMinuteKey(now);
-  const operations: AnyBulkWriteOperation<Appointment>[] = [];
-
-  for (const appointment of appointments) {
-    const nextStatus = resolveTimeBasedStatus(appointment, nowMinuteKey);
-
-    if (
-      APPOINTMENT_STATUS_ORDER[nextStatus] <=
-      APPOINTMENT_STATUS_ORDER[appointment.status]
-    ) {
-      continue;
-    }
-
-    operations.push({
-      updateOne: {
-        filter: {
-          _id: appointment._id,
-          doctorId: appointment.doctorId,
-          status: appointment.status,
-          paymentStatus: "paid",
-        },
-        update: { $set: { status: nextStatus, updatedAt: now } },
-      },
-    });
-  }
-
-  if (operations.length === 0) return;
-
-  await collection.bulkWrite(operations, { ordered: false });
-};
-
-/**
- * Cancels every active (`pending`/`in-progress`), `unpaid` appointment whose
- * scheduled start time has been reached. Payment status is left as `unpaid` and
- * no refund is triggered; the reserved slot is released for re-booking.
- *
- * Race safety with payment callbacks:
- * - Each cancellation update is conditional on an active status and an
- *   unpaid/missing `paymentStatus`, so a callback that marks the appointment
- *   paid first always wins.
- * - Before cancelling, verified `paid` payment records are checked so a payment
- *   that succeeded between reading the appointment and cancelling it is never
- *   cancelled. If the callback later arrives for an appointment this sweep
- *   already cancelled, `markAppointmentPaid` restores it.
- */
-export const cancelUnpaidAppointmentsAtStartTime = async (
-  db: Db,
-  now: Date = new Date(),
-): Promise<number> => {
-  const collection = getAppointmentCollection(db);
-  const nowMinuteKey = toDhakaMinuteKey(now);
-
-  const expiredUnpaid = await collection
-    .find(
-      {
-        status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
-        $or: [
-          { paymentStatus: "unpaid" },
-          { paymentStatus: { $exists: false } },
-        ],
-        $expr: {
-          $and: [
-            { $eq: [{ $type: "$date" }, "string"] },
-            { $eq: [{ $type: "$startTime" }, "string"] },
-            {
-              $lte: [
-                { $concat: ["$date", " ", "$startTime"] },
-                nowMinuteKey,
-              ],
-            },
-          ],
-        },
-      },
-      {
-        projection: {
-          _id: 1,
-          slotId: 1,
-          date: 1,
-          startTime: 1,
-          paymentStatus: 1,
-        },
-      },
-    )
-    .toArray();
-
-  if (expiredUnpaid.length === 0) return 0;
-
-  const paidPayments = await getPaymentCollection(db)
-    .find(
-      {
-        status: "paid",
-        bookingId: { $in: expiredUnpaid.map((appointment) => appointment._id) },
-      },
-      { projection: { bookingId: 1 } },
-    )
-    .toArray();
-  const paidBookingIds = new Set(
-    paidPayments.map((payment) => payment.bookingId.toString()),
+  const [view] = await buildPatientAppointmentViews(
+    db,
+    [appointment],
+    toDhakaMinuteKey(),
+    { includePatient: true },
   );
-
-  let cancelledCount = 0;
-
-  for (const appointment of expiredUnpaid) {
-    const unpaidGuard = {
-      _id: appointment._id,
-      status: { $in: [...ACTIVE_APPOINTMENT_STATUSES] },
-      $or: [
-        { paymentStatus: "unpaid" as const },
-        { paymentStatus: { $exists: false } },
-      ],
-    };
-
-    if (paidBookingIds.has(appointment._id.toString())) {
-      // A verified payment exists: align the appointment rather than cancelling.
-      await collection.updateOne(unpaidGuard, {
-        $set: { paymentStatus: "paid", updatedAt: now },
-      });
-      continue;
-    }
-
-    const cancelled = await collection.findOneAndUpdate(
-      unpaidGuard,
-      {
-        $set: {
-          status: "cancelled",
-          cancellationReason: UNPAID_TIMEOUT_CANCELLATION_REASON,
-          updatedAt: now,
-        },
-      },
-      { returnDocument: "after" },
-    );
-
-    if (!cancelled) continue;
-
-    cancelledCount += 1;
-    await releaseSlotIfUnused(db, appointment.slotId, appointment._id, now);
-  }
-
-  return cancelledCount;
-};
-
-/**
- * Single server-side sweep used by both the background scheduler and request
- * paths, so dashboards observe the same persisted statuses.
- */
-export const runAppointmentStatusSweep = async (
-  db: Db,
-  now: Date = new Date(),
-): Promise<number> => {
-  const cancelledCount = await cancelUnpaidAppointmentsAtStartTime(db, now);
-  await syncPaidAppointmentStatuses(db, { now });
-  return cancelledCount;
+  return view;
 };
 
 export const listDoctorAppointments = async (
@@ -973,13 +771,8 @@ export const listDoctorAppointments = async (
 ): Promise<AppointmentListResult> => {
   const doctorId = await resolveOperatorDoctorId(db, authenticatedUserId);
 
-  // Keep the queue in sync with the real slot clock before reading rows.
-  await runAppointmentStatusSweep(db);
-
-  const collection = getAppointmentCollection(db);
-
+  const nowMinuteKey = toDhakaMinuteKey();
   const filter: Filter<Appointment> = { doctorId };
-  if (query.status) filter.status = query.status;
   if (query.date) filter.date = query.date;
   if (query.search) {
     const pattern = new RegExp(escapeRegExp(query.search), "i");
@@ -995,20 +788,16 @@ export const listDoctorAppointments = async (
     ];
   }
 
-  const skip = (query.page - 1) * query.limit;
-
-  const [total, appointments] = await Promise.all([
-    collection.countDocuments(filter),
-    collection
-      .find(filter)
-      .sort({ date: 1, startTime: 1, _id: 1 })
-      .skip(skip)
-      .limit(query.limit)
-      .toArray(),
-  ]);
+  const { rows, total } = await listAppointmentsWithComputedStatus(
+    db,
+    filter,
+    query,
+    { date: 1, startTime: 1, _id: 1 },
+    nowMinuteKey,
+  );
 
   return {
-    data: await buildAppointmentViews(db, appointments, {
+    data: await buildAppointmentViews(db, rows, nowMinuteKey, {
       includePatient: true,
     }),
     meta: buildMeta(query.page, query.limit, total),
@@ -1023,12 +812,8 @@ export const listAllAppointmentsForAdmin = async (
   db: Db,
   query: AppointmentListQuery,
 ): Promise<AppointmentListResult> => {
-  await runAppointmentStatusSweep(db);
-
-  const collection = getAppointmentCollection(db);
-
+  const nowMinuteKey = toDhakaMinuteKey();
   const filter: Filter<Appointment> = {};
-  if (query.status) filter.status = query.status;
   if (query.date) filter.date = query.date;
   if (query.search) {
     const pattern = new RegExp(escapeRegExp(query.search), "i");
@@ -1055,20 +840,16 @@ export const listAllAppointmentsForAdmin = async (
     ];
   }
 
-  const skip = (query.page - 1) * query.limit;
-
-  const [total, appointments] = await Promise.all([
-    collection.countDocuments(filter),
-    collection
-      .find(filter)
-      .sort({ createdAt: -1, _id: -1 })
-      .skip(skip)
-      .limit(query.limit)
-      .toArray(),
-  ]);
+  const { rows, total } = await listAppointmentsWithComputedStatus(
+    db,
+    filter,
+    query,
+    { createdAt: -1, _id: -1 },
+    nowMinuteKey,
+  );
 
   return {
-    data: await buildAppointmentViews(db, appointments, {
+    data: await buildAppointmentViews(db, rows, nowMinuteKey, {
       includePatient: true,
     }),
     meta: buildMeta(query.page, query.limit, total),
@@ -1096,6 +877,9 @@ export const updateAppointmentStatus = async (
     );
   }
 
+  const nowMinuteKey = toDhakaMinuteKey();
+  const effectiveStatus = resolveAppointmentStatus(appointment, nowMinuteKey);
+
   if (
     (appointment.paymentStatus ?? "unpaid") !== "paid" &&
     (payload.status === "in-progress" || payload.status === "completed")
@@ -1108,12 +892,12 @@ export const updateAppointmentStatus = async (
   }
 
   const allowedNextStatuses =
-    OPERATOR_STATUS_TRANSITIONS[appointment.status] ?? [];
+    OPERATOR_STATUS_TRANSITIONS[effectiveStatus] ?? [];
   if (!allowedNextStatuses.includes(payload.status)) {
     throw new AppointmentServiceError(
       409,
       "CONFLICT",
-      `Cannot change appointment status from '${appointment.status}' to '${payload.status}'.`,
+      `Cannot change appointment status from '${effectiveStatus}' to '${payload.status}'.`,
     );
   }
 
@@ -1132,7 +916,7 @@ export const updateAppointmentStatus = async (
       );
     }
 
-    const [view] = await buildAppointmentViews(db, [updated], {
+    const [view] = await buildAppointmentViews(db, [updated], nowMinuteKey, {
       includePatient: true,
     });
     return view;
@@ -1175,7 +959,8 @@ export const cancelMyAppointment = async (
     );
   }
 
-  if (appointment.status !== "pending") {
+  const nowMinuteKey = toDhakaMinuteKey();
+  if (resolveAppointmentStatus(appointment, nowMinuteKey) !== "pending") {
     throw new AppointmentServiceError(
       409,
       "CONFLICT",
@@ -1184,7 +969,18 @@ export const cancelMyAppointment = async (
   }
 
   const cancelled = await collection.findOneAndUpdate(
-    { _id: appointmentId, patientUserId, status: "pending" },
+    {
+      _id: appointmentId,
+      patientUserId,
+      status: "pending",
+      $expr: {
+        $or: [
+          { $ne: [{ $type: "$date" }, "string"] },
+          { $ne: [{ $type: "$startTime" }, "string"] },
+          { $gt: [{ $concat: ["$date", " ", "$startTime"] }, nowMinuteKey] },
+        ],
+      },
+    },
     { $set: { status: "cancelled", updatedAt: new Date() } },
     { returnDocument: "after" },
   );
@@ -1200,7 +996,11 @@ export const cancelMyAppointment = async (
   // Release the slot unless another active appointment still holds it.
   await releaseSlotIfUnused(db, appointment.slotId, appointmentId);
 
-  const [view] = await buildPatientAppointmentViews(db, [cancelled]);
+  const [view] = await buildPatientAppointmentViews(
+    db,
+    [cancelled],
+    nowMinuteKey,
+  );
   return view;
 };
 
@@ -1247,10 +1047,9 @@ export const payAppointment = async (
       "Refunded appointments cannot be paid again.",
     );
   }
-  if (
-    appointment.status === "cancelled" ||
-    appointment.status === "completed"
-  ) {
+  const nowMinuteKey = toDhakaMinuteKey();
+  const effectiveStatus = resolveAppointmentStatus(appointment, nowMinuteKey);
+  if (effectiveStatus === "cancelled" || effectiveStatus === "completed") {
     throw new AppointmentServiceError(
       409,
       "CONFLICT",
@@ -1267,6 +1066,13 @@ export const payAppointment = async (
         { paymentStatus: "unpaid" },
         { paymentStatus: { $exists: false } },
       ],
+      $expr: {
+        $or: [
+          { $ne: [{ $type: "$date" }, "string"] },
+          { $ne: [{ $type: "$startTime" }, "string"] },
+          { $gt: [{ $concat: ["$date", " ", "$startTime"] }, nowMinuteKey] },
+        ],
+      },
     },
     { $set: { paymentStatus: "paid", updatedAt: new Date() } },
     { returnDocument: "after" },
@@ -1280,6 +1086,6 @@ export const payAppointment = async (
     );
   }
 
-  const [view] = await buildPatientAppointmentViews(db, [paid]);
+  const [view] = await buildPatientAppointmentViews(db, [paid], nowMinuteKey);
   return view;
 };

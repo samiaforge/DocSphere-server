@@ -22,7 +22,7 @@ export const appointmentIndexes: IndexDescription[] = [
     name: "idx_appointments_patient_createdAt",
   },
   {
-    // Unpaid-timeout cancellation sweep over pending/unpaid appointments.
+    // Status and payment lookups over appointments.
     key: { status: 1, paymentStatus: 1 },
     name: "idx_appointments_status_payment",
   },

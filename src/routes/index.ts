@@ -1,7 +1,6 @@
 import { Router } from "express";
 import adminRouter from "../modules/admin/admin.routes.js";
 import analyticsRouter from "../modules/analytics/analytics.routes.js";
-import appointmentCronRouter from "../modules/appointments/appointment.cron.routes.js";
 import appointmentRouter from "../modules/appointments/appointment.routes.js";
 import doctorRouter from "../modules/doctor/doctor.routes.js";
 import departmentRouter, {
@@ -26,7 +25,6 @@ router.use("/specialists", specialistReviewRouter);
 router.use("/departments", departmentRouter);
 router.use("/slots", slotRouter);
 router.use("/appointments", appointmentRouter);
-router.use("/cron/appointment-status", appointmentCronRouter);
 router.use("/analytics", analyticsRouter);
 router.use("/payments", paymentRouter);
 router.use("/reviews", reviewRouter);

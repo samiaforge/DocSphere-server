@@ -4,6 +4,10 @@ import {
   getAppointmentCollection,
 } from "../appointments/appointment.model.ts";
 import {
+  computedAppointmentStatusExpression,
+  toDhakaMinuteKey,
+} from "../appointments/appointment.status.ts";
+import {
   DOCTOR_COLLECTION,
   getDoctorProfileCollection,
 } from "../doctor/doctor.model.ts";
@@ -146,10 +150,18 @@ const resolveOperatorDoctor = async (
  * `$group`  - counts each status and sums paid revenue in one pass.
  * `$project` - shapes the typed summary response.
  */
-const buildSummaryPipeline = (doctorId: ObjectId): Document[] => [
+const buildSummaryPipeline = (
+  doctorId: ObjectId,
+  nowMinuteKey: string,
+): Document[] => [
   {
     $match: {
       doctorId,
+    },
+  },
+  {
+    $set: {
+      effectiveStatus: computedAppointmentStatusExpression(nowMinuteKey),
     },
   },
   {
@@ -177,12 +189,18 @@ const buildSummaryPipeline = (doctorId: ObjectId): Document[] => [
     $group: {
       _id: null,
       totalAppointments: { $sum: 1 },
-      pending: { $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] } },
-      inProgress: {
-        $sum: { $cond: [{ $eq: ["$status", "in-progress"] }, 1, 0] },
+      pending: {
+        $sum: { $cond: [{ $eq: ["$effectiveStatus", "pending"] }, 1, 0] },
       },
-      completed: { $sum: { $cond: [{ $eq: ["$status", "completed"] }, 1, 0] } },
-      cancelled: { $sum: { $cond: [{ $eq: ["$status", "cancelled"] }, 1, 0] } },
+      inProgress: {
+        $sum: { $cond: [{ $eq: ["$effectiveStatus", "in-progress"] }, 1, 0] },
+      },
+      completed: {
+        $sum: { $cond: [{ $eq: ["$effectiveStatus", "completed"] }, 1, 0] },
+      },
+      cancelled: {
+        $sum: { $cond: [{ $eq: ["$effectiveStatus", "cancelled"] }, 1, 0] },
+      },
       totalRevenueMinor: {
         $sum: { $ifNull: [{ $first: "$paidPayments.revenueMinor" }, 0] },
       },
@@ -364,12 +382,13 @@ export const getOperatorAnalytics = async (
   authenticatedUserId: string | ObjectId,
 ): Promise<OperatorAnalytics> => {
   const doctor = await resolveOperatorDoctor(db, authenticatedUserId);
+  const nowMinuteKey = toDhakaMinuteKey();
 
   const [summaryRows, monthlyVolume, monthlyRevenueRows, ratingSummary] =
     await Promise.all([
       getAppointmentCollection(db)
         .aggregate<OperatorSummaryAggregationResult>(
-          buildSummaryPipeline(doctor._id),
+          buildSummaryPipeline(doctor._id, nowMinuteKey),
         )
         .toArray(),
       getAppointmentCollection(db)
@@ -436,12 +455,17 @@ interface VerifiedSpecialistsAggregationResult {
  *            the booking total, the status distribution, and appointments
  *            per doctor department (joined through `doctor_profiles`).
  */
-const buildAdminAppointmentsPipeline = (): Document[] => [
+const buildAdminAppointmentsPipeline = (nowMinuteKey: string): Document[] => [
+  {
+    $set: {
+      effectiveStatus: computedAppointmentStatusExpression(nowMinuteKey),
+    },
+  },
   {
     $facet: {
       totals: [{ $count: "totalBookings" }],
       bookingStatus: [
-        { $group: { _id: "$status", count: { $sum: 1 } } },
+        { $group: { _id: "$effectiveStatus", count: { $sum: 1 } } },
         { $match: { _id: { $type: "string" } } },
         { $project: { _id: 0, status: "$_id", count: 1 } },
         { $sort: { status: 1 } },
@@ -577,6 +601,7 @@ const buildVerifiedSpecialistsPipeline = (): Document[] => [
  * and no client-supplied ids are used.
  */
 export const getAdminAnalytics = async (db: Db): Promise<AdminAnalytics> => {
+  const nowMinuteKey = toDhakaMinuteKey();
   const [
     appointmentRows,
     paymentRows,
@@ -586,7 +611,7 @@ export const getAdminAnalytics = async (db: Db): Promise<AdminAnalytics> => {
   ] = await Promise.all([
     getAppointmentCollection(db)
       .aggregate<AdminAppointmentsFacetResult>(
-        buildAdminAppointmentsPipeline(),
+        buildAdminAppointmentsPipeline(nowMinuteKey),
       )
       .toArray(),
     getPaymentCollection(db)

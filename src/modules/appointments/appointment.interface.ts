@@ -74,8 +74,6 @@ export interface Appointment {
   status: AppointmentStatus;
   /** Optional for appointments created before payment tracking existed. */
   paymentStatus?: AppointmentPaymentStatus;
-  /** Marks appointments cancelled automatically for not paying by start time. */
-  cancellationReason?: "unpaid-timeout";
   /** Optional only for appointments created before booking details existed. */
   patientPhoneNumber?: string;
   /** Optional only for appointments created before booking details existed. */
@@ -133,8 +131,8 @@ export interface AppointmentView
 }
 
 /**
- * Patient-row actions derived on the server from the persisted appointment
- * status and payment state, so the client never decides them on its own.
+ * Patient-row actions derived on the server from the dynamically resolved
+ * appointment status and payment state, so the client never decides them.
  */
 export interface AppointmentPatientActions {
   canPay: boolean;
